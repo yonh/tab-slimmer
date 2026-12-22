@@ -1,0 +1,40 @@
+/* theme.css — 深浅色自适应令牌（沿用 vertical-tabs-client/src/theme.css） */
+:root {
+  --bg: #1e1f26;
+  --bg-2: #262833;
+  --bg-hover: #323440;
+  --bg-active: #3a3d4d;
+  --fg: #e6e8ee;
+  --fg-dim: #9aa0b0;
+  --accent: #5b8cff;
+  --accent-soft: rgba(91, 140, 255, 0.18);
+  --danger: #ff6b6b;
+  --danger-soft: rgba(255, 107, 107, 0.14);
+  --warn: #ffc96b;
+  --warn-soft: rgba(255, 201, 107, 0.14);
+  --ok: #34c759;
+  --ok-soft: rgba(52, 199, 89, 0.14);
+  --border: #383b48;
+  --radius: 6px;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f7f8fa;
+    --bg-2: #ffffff;
+    --bg-hover: #eceef4;
+    --bg-active: #e2e6f2;
+    --fg: #1d1f27;
+    --fg-dim: #6b7180;
+    --accent: #3b6ef5;
+    --accent-soft: rgba(59, 110, 245, 0.12);
+    --danger: #e5484d;
+    --danger-soft: rgba(229, 72, 77, 0.1);
+    --warn: #b7791f;
+    --warn-soft: rgba(183, 121, 31, 0.12);
+    --ok: #1a9d4a;
+    --ok-soft: rgba(26, 157, 74, 0.1);
+    --border: #dde0e8;
+    --shadow: 0 8px 24px rgba(30, 40, 70, 0.14);
+  }
+}

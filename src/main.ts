@@ -1,0 +1,850 @@
+/**
+ * main.ts — TabSlimmer 入口：启动并行拉取 → 事件订阅 → 交互委托 → 弹窗管理
+ * 所有动态文本在 views.ts 中经 escapeHtml；非 Tauri 环境绝不造假数据。
+ */
+import './theme.css';
+import './app.css';
+import type {
+  AppInfo, AutocloseSettingsPatch, AutostartStatus, ExtEventPayload, ExtStatusInfo, LiveStatePayload,
+} from './types';
+import { createInitialState, type AppState, type TabName } from './state';
+import { Store } from './store';
+import { api, errText, isTauri } from './tapi';
+import { parseExtEvent, subscribeAll } from './events';
+import { deriveLinkStatus, loadEverConnected, markEverConnected, LINK_STATUS_TEXT } from './connection';
+import { normalizeAutoclose, normalizeHosts, parseHostList, parseAfterSecondsInput, formatHostList } from './normalize';
+import { buildArchiveQuery, findOnlineTab } from './filters';
+import { isHttpUrl } from './escape';
+import { BROWSERS, EXT_RELEASE_URL, resolveBuildDir, type BrowserEntry } from './browser-registry';
+import { renderIcon } from './icons';
+import * as V from './views';
+import type { Update } from '@tauri-apps/plugin-updater';
+
+const tauri = isTauri();
+const store = new Store(createInitialState(tauri));
+
+// ---------------- DOM 骨架 ----------------
+const app = document.getElementById('app')!;
+let modal: 'settings' | 'guide' | null = null;
+let guideInstalled = new Set<string>();
+let guideDetectError = '';
+let guideDetectDone = false;
+let guideActiveBrowser: string | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingUpdate: Update | null = null;
+let updateCheckInFlight = false;
+
+function skeleton(): void {
+  app.innerHTML =
+    '<div data-region="topbar"></div>' +
+    '<div data-region="controlbar"></div>' +
+    '<div data-region="tabs"></div>' +
+    '<div class="content" data-region="content"></div>';
+}
+
+function toast(msg: string, isErr = false): void {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'toast' + (isErr ? ' err' : '');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+// 节流 requestAnimationFrame 渲染（高频 live_state 事件下维持流畅并保留输入焦点）
+let rafId: number | null = null;
+function scheduleRender(): void {
+  if (rafId !== null) return;
+  rafId = requestAnimationFrame(() => { rafId = null; render(); });
+}
+
+function getActiveInputSelector(): string | null {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) return null;
+  if (!app.contains(el)) return null;
+  if (el.dataset.input) return '[data-input="' + el.dataset.input + '"]';
+  if (el.dataset.textarea) return '[data-textarea="' + el.dataset.textarea + '"]';
+  return null;
+}
+
+function render(): void {
+  const s = store.get();
+  const sel = getActiveInputSelector();
+  const selStart = sel && document.activeElement instanceof HTMLInputElement ? document.activeElement.selectionStart : null;
+  const active = document.activeElement as HTMLElement | null;
+
+  setRegion('topbar', V.renderTopbar(s));
+  setRegion('controlbar', V.renderControlbar(s));
+  setRegion('tabs', V.renderTabsBar(s));
+
+  const content = app.querySelector<HTMLElement>('[data-region="content"]')!;
+  if (!s.tauri) {
+    content.innerHTML = V.renderNonTauri();
+  } else if (s.tab === 'archive') {
+    content.innerHTML = V.renderArchiveToolbar(s) + V.renderArchiveList(s);
+  } else if (s.tab === 'log') {
+    content.innerHTML = V.renderLogList(s);
+  } else {
+    content.innerHTML = V.renderLiveList(s);
+  }
+
+  renderModal();
+  if (sel) {
+    const el = app.querySelector<HTMLInputElement>(sel);
+    if (el) {
+      el.focus();
+      if (selStart !== null) { try { el.setSelectionRange(selStart, selStart); } catch { /* number input may throw */ } }
+    }
+  } else if (active && !document.activeElement?.closest('.modal')) {
+    // 保持焦点不跳到 body
+  }
+}
+
+function setRegion(name: string, html: string): void {
+  const el = app.querySelector<HTMLElement>('[data-region="' + name + '"]');
+  if (el && el.innerHTML !== html) el.innerHTML = html;
+}
+
+function renderModal(): void {
+  const s = store.get();
+  let host = document.getElementById('modal-root');
+  if (!modal || !s.tauri) {
+    if (host) host.innerHTML = '';
+    return;
+  }
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'modal-root';
+    document.body.appendChild(host);
+  }
+  if (modal === 'settings') {
+    const existing = document.getElementById('modal-root')?.querySelector('[data-modal="settings"]');
+    if (existing) {
+      const infoBlock = existing.querySelector<HTMLElement>('[data-block="info"]');
+      if (infoBlock) {
+        const nextInfo = V.renderInfoBlock(s);
+        if (infoBlock.innerHTML !== nextInfo) infoBlock.innerHTML = nextInfo;
+      }
+      renderModalMessages();
+      return;
+    }
+  }
+  host.innerHTML = modal === 'settings' ? V.renderSettingsModal(s) : renderGuideModal(s);
+  if (modal === 'settings') renderModalMessages();
+}
+
+function forceRenderModal(): void {
+  if (!modal) {
+    renderModal();
+    return;
+  }
+  const s = store.get();
+  let host = document.getElementById('modal-root');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'modal-root';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = modal === 'settings' ? V.renderSettingsModal(s) : renderGuideModal(s);
+  if (modal === 'settings') renderModalMessages();
+}
+
+function renderModalMessages(): void {
+  const msgs = currentMessages;
+  const host = document.getElementById('modal-root');
+  if (!host) return;
+  for (const [key, m] of Object.entries(msgs)) {
+    const el = host.querySelector<HTMLElement>('[data-msg="' + key + '"]');
+    if (el) {
+      el.textContent = m.text;
+      el.className = m.ok ? 'inline-ok' : 'inline-error';
+    }
+  }
+}
+
+const currentMessages: Record<string, { text: string; ok: boolean }> = {};
+
+function setModalMessage(key: string, text: string, ok: boolean): void {
+  currentMessages[key] = { text, ok };
+  renderModalMessages();
+}
+
+// ---------------- 引导弹窗 ----------------
+function renderGuideModal(s: AppState): string {
+  const status = s.linkStatus;
+  let html = '<div class="modal-backdrop" data-modal="guide" role="presentation"><div class="modal wide" role="dialog" aria-modal="true" aria-label="安装引导">';
+  html += '<div class="modal-head"><h2>' + renderIcon('info', 14) + ' 扩展安装引导</h2><span class="grow"></span>' +
+    '<button type="button" class="icon-btn" data-act="close-modal" aria-label="关闭">' + renderIcon('close', 14) + '</button></div>';
+  html += '<div class="modal-body">';
+  html += '<div class="guide-status"><span class="conn-dot ' + status + '"></span><span>' + V.esc(V.renderGuideStatusText(status, s.connections ? Object.keys(s.connections).length : 0)) + '</span></div>';
+  html += '<div class="hint">在浏览器中加载 vertical-tabs-wxt 扩展即可连接。检测本机已安装的浏览器，点击对应卡片打开扩展管理页。</div>';
+  if (guideDetectError) {
+    html += '<div class="inline-error">' + renderIcon('error', 12) + ' 浏览器检测失败：' + V.esc(guideDetectError) +
+      ' <button type="button" class="btn-ghost small" data-act="retry-detect">' + renderIcon('refresh', 12) + '重试</button></div>';
+  } else if (!guideDetectDone) {
+    html += '<div class="hint">正在检测本机浏览器…</div>';
+  }
+  html += '<div class="section-title">' + renderIcon('layers', 12) + '可用浏览器</div>';
+  for (const entry of BROWSERS) html += renderGuideCard(entry, s);
+  html += '</div>';
+  html += '<div class="modal-foot"><button type="button" class="btn" data-act="close-modal">关闭</button></div>';
+  html += '</div></div>';
+  return html;
+}
+
+function detectedBrowserApp(entry: BrowserEntry): string | undefined {
+  return entry.appNames.find((name) => guideInstalled.has(name.toLowerCase()));
+}
+
+function renderGuideCard(entry: BrowserEntry, s: AppState): string {
+  const installedApp = detectedBrowserApp(entry);
+  const installed = installedApp !== undefined;
+  const buildDir = resolveBuildDir(entry);
+  const active = guideActiveBrowser === entry.id;
+  const live = s.extBrowsers.includes(entry.id) && s.linkStatus === 'live';
+  let html = '<div class="guide-card' + (installed ? ' detected' : '') + '">';
+  html += '<div class="head"><span class="row-icon ' + V.browserCss(entry.id) + '">' + V.esc(V.browserLetter(entry.id)) + '</span>' +
+    '<span class="name">' + V.esc(entry.name) + '</span>' +
+    (live ? '<span class="badge ok">已连接</span>' : installed ? '<span class="badge accent">已检测到本机安装</span>' : '<span class="badge">未检测到</span>') +
+    '<span class="grow"></span>' +
+    '<button type="button" class="btn small" data-act="guide-open" data-browser="' + V.esc(entry.id) + '"' + (installed ? '' : ' disabled') + ' title="' + (installed ? '打开扩展管理页并定位构建目录' : '未检测到该浏览器') + '">' + renderIcon('external', 12) + '打开扩展页</button>' +
+    '</div>';
+  html += '<div class="path" title="扩展安装来源">' + V.esc(buildDir || '从 GitHub Release 下载对应浏览器 ZIP 并解压') + '</div>';
+  html += '<div class="card-actions">' + (buildDir
+    ? '<button type="button" class="btn-ghost small" data-act="guide-copy" data-browser="' + V.esc(entry.id) + '">' + renderIcon('copy', 12) + '复制路径</button>' +
+      '<button type="button" class="btn-ghost small" data-act="guide-reveal" data-browser="' + V.esc(entry.id) + '">' + renderIcon('folder', 12) + '在 Finder 显示</button>'
+    : '<button type="button" class="btn-ghost small" data-act="guide-release">' + renderIcon('external', 12) + '下载扩展 ZIP</button>') + '</div>';
+  if (active) {
+    html += '<ol class="steps">' + entry.steps.map((st) => '<li>' + V.esc(st) + '</li>').join('') + '</ol>';
+    if (entry.note) html += '<div class="note">注意：' + V.esc(entry.note) + '</div>';
+  }
+  return html + '</div>';
+}
+
+async function runDetect(): Promise<void> {
+  if (!store.get().tauri) return;
+  guideDetectError = '';
+  guideDetectDone = false;
+  forceRenderModal();
+  try {
+    const found = await api.detectBrowsers([...new Set(BROWSERS.flatMap((b) => b.appNames))]);
+    guideInstalled = new Set(normalizeHosts(found));
+    guideDetectDone = true;
+  } catch (e) {
+    guideDetectError = errText(e);
+    guideDetectDone = true;
+  }
+  forceRenderModal();
+}
+
+// ---------------- 数据拉取 ----------------
+let archiveSeq = 0;
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function refreshArchive(): Promise<void> {
+  if (!store.get().tauri) return;
+  const seq = ++archiveSeq;
+  store.update({ archiveLoading: true });
+  scheduleRender();
+  try {
+    const args = buildArchiveQuery(store.get().filter, Math.floor(Date.now() / 1000));
+    const links = await api.archiveLinks(args);
+    if (seq !== archiveSeq) return; // 乱序保护：只接受最新请求
+    store.update({ archiveLinks: links, archiveError: '', archiveLoading: false });
+  } catch (e) {
+    if (seq !== archiveSeq) return;
+    store.update({ archiveError: errText(e), archiveLinks: [], archiveLoading: false });
+  }
+  scheduleRender();
+}
+
+function scheduleArchiveRefresh(delay = 350): void {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => { refreshTimer = null; void refreshArchive(); }, delay);
+}
+
+async function refreshStats(): Promise<void> {
+  try {
+    const stats = await api.archiveStats();
+    store.update({ archiveStats: stats });
+    scheduleRender();
+  } catch { /* 统计失败不阻塞主流程 */ }
+}
+
+async function refreshSummary(): Promise<void> {
+  try {
+    const summary = await api.autocloseRecentLog(100);
+    store.update({ summary, summaryError: '' });
+  } catch (e) {
+    store.update({ summaryError: errText(e) });
+  }
+  scheduleRender();
+}
+
+async function refreshExcluded(): Promise<void> {
+  try {
+    const hosts = await api.excludedHostsGet();
+    store.update({ excludedHosts: normalizeHosts(hosts), excludedError: '' });
+  } catch (e) {
+    store.update({ excludedError: errText(e) });
+  }
+  scheduleRender();
+}
+
+let acSeq = 0;
+
+async function loadAutoclose(): Promise<void> {
+  if (!store.get().tauri) return;
+  const seq = ++acSeq;
+  store.update({ acLoadState: 'loading', acError: '' });
+  scheduleRender();
+  try {
+    const raw = await api.autocloseGet();
+    if (seq !== acSeq) return;
+    store.update({ ac: normalizeAutoclose(raw), acLoadState: 'ready', acError: '' });
+  } catch (e) {
+    if (seq !== acSeq) return;
+    // 绝不伪装成默认关闭：如实置为错误态并展示重试
+    store.update({ acLoadState: 'error', acError: errText(e) });
+  }
+  scheduleRender();
+}
+
+async function saveAutoclose(patch: AutocloseSettingsPatch): Promise<boolean> {
+  const s = store.get();
+  if (!s.tauri || s.acLoadState === 'error') return false;
+  const seq = ++acSeq;
+  store.update({ acSaving: true });
+  scheduleRender();
+  try {
+    const saved = await api.autocloseSet(patch);
+    if (seq === acSeq) {
+      store.update({ ac: normalizeAutoclose(saved), acSaving: false, acLoadState: 'ready', acError: '' });
+      void loadLiveSnapshot();
+    }
+    scheduleRender();
+    return true;
+  } catch (e) {
+    if (seq === acSeq) store.update({ acSaving: false });
+    scheduleRender();
+    toast('保存精简设置失败：' + errText(e), true);
+    return false;
+  }
+}
+
+async function loadAppInfo(): Promise<void> {
+  try {
+    const info: AppInfo = await api.appInfo();
+    store.update({ appInfo: info, appInfoError: null });
+  } catch (e) {
+    store.update({ appInfo: null, appInfoError: errText(e) });
+  }
+  scheduleRender();
+}
+
+async function loadAutostart(): Promise<void> {
+  store.update({ autostart: { phase: 'loading', status: null, reason: '' } });
+  scheduleRender();
+  try {
+    const status: AutostartStatus = await api.autostartStatus();
+    store.update({ autostart: { phase: 'ready', status, reason: status.reason || '' } });
+  } catch (e) {
+    store.update({ autostart: { phase: 'error', status: null, reason: errText(e) } });
+  }
+  scheduleRender();
+}
+
+function mergeSnapshot(list: LiveStatePayload[]): void {
+  const connections: Record<string, LiveStatePayload> = {};
+  for (const p of list) {
+    if (p && typeof p.connection_session_id === 'string') connections[p.connection_session_id] = p;
+  }
+  store.update({ connections });
+}
+
+async function loadLiveSnapshot(): Promise<void> {
+  try {
+    const list = await api.liveTabsSnapshot();
+    mergeSnapshot(list ?? []);
+    scheduleRender();
+  } catch { /* 快照失败等待后续事件 */ }
+}
+
+async function applyExtStatus(info: ExtStatusInfo): Promise<void> {
+  const prev = store.get().linkStatus;
+  const ever = loadEverConnected();
+  const next = deriveLinkStatus(info, ever);
+  if (next === 'live') markEverConnected();
+  store.update({
+    linkStatus: next,
+    extBrowsers: next === 'live' ? (info.browsers ?? []) : [],
+    ...(next === 'live' ? {} : { connections: {} }),
+  });
+  if (next !== prev) {
+    if (next === 'live') void loadLiveSnapshot();
+    scheduleRender();
+  }
+}
+
+async function bootstrap(): Promise<void> {
+  skeleton();
+  render();
+  if (!tauri) return; // 非 Tauri：如实展示桌面端提示，控制条禁用
+
+  const ever = loadEverConnected();
+  store.update({ linkStatus: ever ? 'interrupted' : 'never' });
+
+  // 并行拉取：用 Promise.allSettled 保证任一失败不影响其它（并发/乱序安全）
+  const [info, status, ac, excluded, snapshot] = await Promise.allSettled([
+    api.appInfo(),
+    api.extStatus(),
+    api.autocloseGet(),
+    api.excludedHostsGet(),
+    api.liveTabsSnapshot(),
+  ]);
+
+  if (info.status === 'fulfilled') store.update({ appInfo: info.value, appInfoError: null });
+  else store.update({ appInfo: null, appInfoError: errText(info.reason) });
+
+  if (ac.status === 'fulfilled') store.update({ ac: normalizeAutoclose(ac.value), acLoadState: 'ready', acError: '' });
+  else store.update({ acLoadState: 'error', acError: errText(ac.reason) });
+
+  if (excluded.status === 'fulfilled') store.update({ excludedHosts: normalizeHosts(excluded.value), excludedError: '' });
+  else store.update({ excludedError: errText(excluded.reason) });
+
+  if (status.status === 'fulfilled') await applyExtStatus(status.value);
+  if (snapshot.status === 'fulfilled') mergeSnapshot(snapshot.value ?? []);
+
+  render();
+  void loadAutostart();
+  void refreshStats();
+  void refreshArchive();
+  void refreshSummary();
+  void checkForUpdate(false);
+
+  // 事件订阅（先订阅再补拉一次，避免早期事件丢失）
+  let unlisten: (() => void) | null = null;
+  try {
+    unlisten = await subscribeAll({
+      'ext-status': (st) => {
+        if (st === 'offline') {
+          store.update({
+            linkStatus: loadEverConnected() ? 'interrupted' : 'never',
+            extBrowsers: [],
+            connections: {},
+          });
+          scheduleRender();
+        } else {
+          markEverConnected();
+          store.update({ linkStatus: 'live' });
+          void api.extStatus().then(applyExtStatus).catch(() => {});
+          void loadLiveSnapshot();
+          scheduleRender();
+        }
+      },
+      'ext-event': (payload) => onExtEvent(payload),
+      'autoclose-closed': () => {
+        scheduleArchiveRefresh(200);
+        void refreshStats();
+        void refreshSummary();
+      },
+      'library-changed': (scope) => {
+        if (scope === 'excluded') {
+          void refreshExcluded();
+          scheduleArchiveRefresh(150);
+          void refreshStats();
+          void refreshSummary();
+          void loadLiveSnapshot();
+          return;
+        }
+        if (scope === 'snapshot' || scope === 'events' || scope === 'autoclose' || scope === 'settings') {
+          scheduleArchiveRefresh(250);
+          void refreshStats();
+          void refreshSummary();
+        }
+      },
+      'autoclose-settings-changed': (settings) => {
+        acSeq += 1;
+        const normalized = normalizeAutoclose(settings);
+        store.update({ ac: normalized, acSaving: false, acLoadState: 'ready', acError: '' });
+        void loadLiveSnapshot();
+        scheduleRender();
+      },
+      'tray-notice': (message) => toast(String(message || '请先在控制条勾选授权浏览器'), true),
+    });
+  } catch (e) {
+    console.error('subscribe failed', e);
+  }
+
+  // 兜底：订阅完成后补拉一次状态与快照，覆盖订阅建立前的事件
+  try {
+    const st = await api.extStatus();
+    await applyExtStatus(st);
+    await loadLiveSnapshot();
+  } catch { /* ignore */ }
+
+  // 每秒刷新一次动态文本（倒计时 / 暂停剩余 / 相对时间）
+  const tick = window.setInterval(() => {
+    if (store.get().tauri && (store.get().tab !== 'archive' || store.get().ac.paused_until > 0)) scheduleRender();
+  }, 1000);
+
+  // 组件卸载清理
+  window.addEventListener('beforeunload', () => {
+    try { unlisten?.(); } catch { /* ignore */ }
+    clearInterval(tick);
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    if (refreshTimer) clearTimeout(refreshTimer);
+  });
+  (import.meta as ImportMeta & { hot?: { dispose: (cb: () => void) => void } }).hot?.dispose(() => {
+    try { unlisten?.(); } catch { /* ignore */ }
+    clearInterval(tick);
+  });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleArchiveRefresh(0); });
+}
+
+async function checkForUpdate(announce: boolean): Promise<void> {
+  if (!tauri || updateCheckInFlight) return;
+  updateCheckInFlight = true;
+  store.update({ update: { phase: 'checking', version: null } });
+  scheduleRender();
+  try {
+    const { check } = await import('@tauri-apps/plugin-updater');
+    pendingUpdate = await check();
+    if (pendingUpdate) {
+      store.update({ update: { phase: 'available', version: pendingUpdate.version } });
+      if (announce) toast('发现 TabSlimmer v' + pendingUpdate.version + '，点击顶部更新按钮安装');
+    } else {
+      store.update({ update: { phase: 'idle', version: null } });
+      if (announce) toast('TabSlimmer 已是最新版本');
+    }
+  } catch (e) {
+    pendingUpdate = null;
+    store.update({ update: { phase: 'idle', version: null } });
+    if (announce) toast('检查更新失败：' + errText(e), true);
+  } finally {
+    updateCheckInFlight = false;
+    scheduleRender();
+  }
+}
+
+async function installAvailableUpdate(): Promise<void> {
+  if (!tauri || store.get().update.phase === 'installing') return;
+  try {
+    if (!pendingUpdate) await checkForUpdate(true);
+    if (!pendingUpdate) return;
+    const update = pendingUpdate;
+    store.update({ update: { phase: 'installing', version: update.version } });
+    scheduleRender();
+    await update.downloadAndInstall();
+    const { relaunch } = await import('@tauri-apps/plugin-process');
+    await relaunch();
+  } catch (e) {
+    store.update({ update: { phase: 'available', version: pendingUpdate?.version ?? store.get().update.version } });
+    toast('安装更新失败：' + errText(e), true);
+    scheduleRender();
+  }
+}
+
+function onExtEvent(raw: unknown): void {
+  const payload: ExtEventPayload | null = parseExtEvent(raw);
+  if (!payload) return;
+  if (payload.type === 'connection_ended') {
+    const next = { ...store.get().connections };
+    delete next[payload.connection_session_id];
+    store.update({ connections: next });
+    scheduleRender();
+    return;
+  }
+  const prev = payload.connection_session_id;
+  const connections = { ...store.get().connections };
+  connections[prev] = payload;
+  store.update({ connections });
+  scheduleRender();
+}
+
+// ---------------- 交互委托 ----------------
+app.addEventListener('click', (e) => {
+  const target = (e.target as HTMLElement).closest('[data-act]') as HTMLElement | null;
+  if (!target) {
+    // 点击背景关闭弹窗
+    const modalEl = (e.target as HTMLElement).closest('[data-modal]');
+    if (modalEl && (e.target as HTMLElement).classList.contains('modal-backdrop')) { modal = null; currentMessagesClear(); render(); }
+    return;
+  }
+  const act = target.dataset.act!;
+  void handleAction(act, target);
+});
+
+document.addEventListener('click', (e) => {
+  const target = (e.target as HTMLElement).closest('[data-act]') as HTMLElement | null;
+  if (!target || app.contains(target)) return; // modal-root 上的按钮（设置/引导弹窗）
+  void handleAction(target.dataset.act!, target);
+});
+
+function currentMessagesClear(): void { for (const k of Object.keys(currentMessages)) delete currentMessages[k]; }
+
+async function handleAction(act: string, el: HTMLElement): Promise<void> {
+  const s = store.get();
+  switch (act) {
+    case 'open-guide':
+      modal = 'guide';
+      guideActiveBrowser = null;
+      forceRenderModal();
+      void runDetect();
+      return;
+    case 'open-settings':
+      modal = 'settings';
+      currentMessagesClear();
+      forceRenderModal();
+      void loadAppInfo();
+      if (s.autostart.phase === 'loading') void loadAutostart();
+      return;
+    case 'check-update':
+      void checkForUpdate(true);
+      return;
+    case 'install-update':
+      void installAvailableUpdate();
+      return;
+    case 'close-modal':
+      modal = null;
+      currentMessagesClear();
+      renderModal();
+      return;
+    case 'tab':
+      store.update({ tab: el.dataset.tab as TabName });
+      scheduleRender();
+      return;
+    case 'filter-live-browser':
+      store.update({ liveBrowserFilter: (el.dataset.browser || '') as AppState['liveBrowserFilter'] });
+      scheduleRender();
+      return;
+    case 'toggle-top': {
+      if (!s.tauri) return;
+      const on = !s.alwaysOnTop;
+      try { await api.setAlwaysOnTop(on); store.update({ alwaysOnTop: on }); }
+      catch (e) { toast('置顶切换失败：' + errText(e), true); }
+      scheduleRender();
+      return;
+    }
+    case 'toggle-enabled':
+      void toggleEnabled();
+      return;
+    case 'preset': {
+      const secs = Number(el.dataset.secs);
+      if (Number.isFinite(secs)) void saveAutoclose({ after_seconds: secs });
+      return;
+    }
+    case 'toggle-browser': {
+      // checkbox 由 change 事件处理，这里仅作无障碍点击占位
+      return;
+    }
+    case 'pause': {
+      const min = Number(el.dataset.min) || 30;
+      const until = Math.floor(Date.now() / 1000) + min * 60;
+      void saveAutoclose({ paused_until: until });
+      return;
+    }
+    case 'resume':
+      void saveAutoclose({ paused_until: 0 });
+      return;
+    case 'retry-autoclose':
+      void loadAutoclose();
+      return;
+    case 'reload-archive':
+      void refreshArchive();
+      return;
+    case 'reload-summary':
+      void refreshSummary();
+      return;
+    case 'retry-info':
+      void loadAppInfo();
+      return;
+    case 'retry-autostart':
+      void loadAutostart();
+      return;
+    case 'retry-detect':
+      void runDetect();
+      return;
+    case 'reveal-data-dir':
+      try { await api.revealDataDir(); toast('已在 Finder 打开数据目录'); }
+      catch (e) { toast('打开数据目录失败：' + errText(e), true); }
+      return;
+    case 'locate': {
+      const session = el.dataset.session || null;
+      const tabId = Number(el.dataset.tabId);
+      try {
+        const res = await api.extCommand({ type: 'activate-tab', tabId }, session);
+        if (typeof res === 'string' && res.includes('"ok":false')) toast('定位失败：标签可能已关闭', true);
+      } catch (e) { toast('定位失败：' + errText(e), true); }
+      return;
+    }
+    case 'reopen': {
+      const url = el.dataset.url || '';
+      if (!isHttpUrl(url)) { toast('仅支持重开 http/https 链接', true); return; }
+      const target = el.dataset.target || null;
+      try {
+        await api.openUrls([url], target);
+        toast('已在浏览器中重开');
+      } catch (e) { toast('重开失败：' + errText(e), true); }
+      return;
+    }
+    case 'save-whitelist': {
+      const ta = document.querySelector<HTMLTextAreaElement>('[data-textarea="whitelist"]');
+      if (!ta) return;
+      const list = parseHostList(ta.value);
+      const ok = await saveAutoclose({ whitelist: list });
+      if (ok) ta.value = formatHostList(list);
+      setModalMessage('whitelist', ok ? '已保存 ' + list.length + ' 个白名单站点' : '保存失败', ok);
+      return;
+    }
+    case 'save-excluded': {
+      const ta = document.querySelector<HTMLTextAreaElement>('[data-textarea="excluded"]');
+      if (!ta) return;
+      const list = parseHostList(ta.value);
+      try {
+        const saved = await api.excludedHostsSet(list);
+        const norm = normalizeHosts(saved);
+        store.update({ excludedHosts: norm, excludedError: '' });
+        ta.value = formatHostList(norm);
+        setModalMessage('excluded', '已保存 ' + norm.length + ' 个排除站点', true);
+        scheduleArchiveRefresh(100);
+        void refreshStats();
+        void refreshSummary();
+        void loadLiveSnapshot();
+      } catch (e) {
+        setModalMessage('excluded', '保存失败：' + errText(e), false);
+      }
+      return;
+    }
+    case 'toggle-autostart': {
+      const input = el as HTMLInputElement;
+      const want = input.checked;
+      input.disabled = true;
+      try {
+        await api.setLaunchAtLogin(want);
+        await loadAutostart();
+        forceRenderModal();
+      } catch (e) {
+        input.checked = !want;
+        input.disabled = false;
+        toast('设置开机自启动失败：' + errText(e), true);
+      }
+      return;
+    }
+    case 'guide-open': {
+      const entry = BROWSERS.find((b) => b.id === el.dataset.browser);
+      if (!entry) return;
+      const appName = detectedBrowserApp(entry);
+      if (!appName) return;
+      guideActiveBrowser = entry.id;
+      try {
+        await api.openExtPage(appName, entry.extPageUrl);
+      } catch (e) {
+        toast('无法唤起 ' + entry.name + '：' + errText(e) + '，请手动打开 ' + entry.extPageUrl, true);
+      }
+      forceRenderModal();
+      return;
+    }
+    case 'guide-copy': {
+      const entry = BROWSERS.find((b) => b.id === el.dataset.browser);
+      if (!entry) return;
+      const dir = resolveBuildDir(entry);
+      if (!dir) return;
+      try {
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(dir);
+        else throw new Error('剪贴板不可用');
+        toast('已复制构建目录：' + dir);
+      } catch {
+        toast('复制失败，请手动复制：' + dir, true);
+      }
+      return;
+    }
+    case 'guide-reveal': {
+      const entry = BROWSERS.find((b) => b.id === el.dataset.browser);
+      if (!entry) return;
+      const dir = resolveBuildDir(entry);
+      if (!dir) return;
+      try {
+        await api.revealInFinder(dir);
+      } catch (e) {
+        toast('无法在 Finder 显示：' + errText(e), true);
+      }
+      return;
+    }
+    case 'guide-release':
+      try { await api.openUrls([EXT_RELEASE_URL]); }
+      catch (e) { toast('无法打开扩展 Release：' + errText(e), true); }
+      return;
+    default:
+      return;
+  }
+}
+
+async function toggleEnabled(): Promise<void> {
+  const s = store.get();
+  if (!s.tauri || s.acLoadState === 'error' || s.acSaving) return;
+  const want = !s.ac.enabled;
+  if (want && s.ac.allowed_browsers.length === 0) {
+    toast('请先勾选至少一个授权浏览器（Chrome / Chromium / Edge / Firefox）', true);
+    return;
+  }
+  await saveAutoclose({ enabled: want });
+}
+
+app.addEventListener('change', (e) => {
+  const el = e.target as HTMLInputElement | HTMLSelectElement;
+  if (el.dataset.act === 'toggle-browser') {
+    const input = el as HTMLInputElement;
+    const b = input.dataset.browser!;
+    const cur = new Set(store.get().ac.allowed_browsers);
+    if (input.checked) cur.add(b); else cur.delete(b);
+    void (async () => {
+      const saved = await saveAutoclose({ allowed_browsers: [...cur] });
+      // 关闭态且用户取消最后一个授权时允许清除；开启态下取消最后一个授权被拒绝
+      if (!saved) render();
+    })();
+  } else if (el.dataset.act === 'filter-range') {
+    store.update({ filter: { ...store.get().filter, range: (el as HTMLSelectElement).value as AppState['filter']['range'] } });
+    void refreshArchive();
+  } else if (el.dataset.act === 'filter-browser') {
+    store.update({ filter: { ...store.get().filter, browser: (el as HTMLSelectElement).value as AppState['filter']['browser'] } });
+    void refreshArchive();
+  } else if (el.dataset.act === 'filter-autoclosed') {
+    store.update({ filter: { ...store.get().filter, autoclosedOnly: (el as HTMLInputElement).checked } });
+    void refreshArchive();
+  }
+});
+
+app.addEventListener('input', (e) => {
+  const el = e.target as HTMLInputElement;
+  if (el.dataset.input === 'filter-query') {
+    store.update({ filter: { ...store.get().filter, query: el.value } });
+    scheduleArchiveRefresh(300);
+    return;
+  }
+});
+app.addEventListener('keydown', (e) => {
+  const ke = e as KeyboardEvent;
+  const el = e.target as HTMLInputElement;
+  if (ke.key === 'Enter' && el.dataset.input === 'custom-secs') {
+    const raw = el.value;
+    const res = parseAfterSecondsInput(raw);
+    if (!res.ok) { toast(res.error, true); return; }
+    if (res.seconds !== store.get().ac.after_seconds) void saveAutoclose({ after_seconds: res.seconds });
+  }
+});
+app.addEventListener('change', (e) => {
+  const el = e.target as HTMLInputElement;
+  if (el.dataset.input !== 'custom-secs') return;
+  const res = parseAfterSecondsInput(el.value);
+  if (!res.ok) { toast(res.error, true); el.value = ''; return; }
+  if (res.seconds !== store.get().ac.after_seconds) void saveAutoclose({ after_seconds: res.seconds });
+});
+
+// 导出供调试（不暴露任何 mock）
+void formatHostList;
+void findOnlineTab;
+void normalizeAutoclose;
+void LINK_STATUS_TEXT;
+
+void bootstrap();

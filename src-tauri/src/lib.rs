@@ -1,0 +1,529 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, Window,
+};
+
+pub mod autoclose;
+pub mod browsers;
+pub mod db;
+pub mod events;
+pub mod excluded_hosts;
+pub mod ext_bridge;
+pub mod library;
+pub mod lifecycle;
+pub mod links_fts;
+pub mod migrate;
+pub mod open;
+pub mod projector;
+pub mod snapshot;
+
+fn unix_now() -> i64 {
+    library::unix_now()
+}
+
+#[tauri::command]
+fn set_always_on_top(window: Window, on: bool) -> Result<(), String> {
+    window.set_always_on_top(on).map_err(|e| e.to_string())
+}
+
+fn data_dir_override() -> Option<PathBuf> {
+    std::env::var("VT_DATA_DIR")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = data_dir_override() {
+        return Ok(dir);
+    }
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+#[derive(Debug, serde::Serialize)]
+struct AppInfo {
+    data_dir: String,
+    db_path: String,
+    schema_version: String,
+    ws_addr: String,
+    db_state: String,
+    db_error: String,
+}
+#[tauri::command]
+fn app_info(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, db::DbHandle>,
+) -> Result<AppInfo, String> {
+    let dir = data_dir(&app)?;
+    let status = state.status();
+    Ok(AppInfo {
+        data_dir: dir.display().to_string(),
+        db_path: dir.join(db::DB_FILE_NAME).display().to_string(),
+        schema_version: status.schema_version.unwrap_or_default(),
+        ws_addr: ext_bridge::ws_addr(),
+        db_state: match status.state {
+            db::DbState::Ok => "ok",
+            db::DbState::Error => "error",
+        }
+        .into(),
+        db_error: status.error.unwrap_or_default(),
+    })
+}
+
+#[tauri::command]
+fn autoclose_get(
+    state: tauri::State<'_, db::DbHandle>,
+) -> Result<autoclose::AutocloseSettings, String> {
+    state
+        .db()
+        .ok_or("数据库不可用")?
+        .autoclose_settings()
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn autoclose_set(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, db::DbHandle>,
+    bridge: tauri::State<'_, Arc<ext_bridge::ExtBridge>>,
+    settings: autoclose::AutocloseSettingsPatch,
+) -> Result<autoclose::AutocloseSettings, String> {
+    let saved = state
+        .db()
+        .ok_or("数据库不可用")?
+        .patch_autoclose_settings(settings, unix_now())
+        .map_err(|e| e.to_string())?;
+    notify_settings_changed(&app, bridge.inner(), &saved);
+    Ok(saved)
+}
+#[tauri::command]
+fn autoclose_recent_log(
+    state: tauri::State<'_, db::DbHandle>,
+    limit: Option<usize>,
+) -> Result<autoclose::AutocloseSummary, String> {
+    state
+        .db()
+        .ok_or("数据库不可用")?
+        .autoclose_summary(
+            autoclose::local_day_start_or_fallback(unix_now()),
+            limit.unwrap_or(20),
+        )
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn excluded_hosts_get(state: tauri::State<'_, db::DbHandle>) -> Result<Vec<String>, String> {
+    state
+        .db()
+        .ok_or("数据库不可用")?
+        .excluded_hosts()
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn excluded_hosts_set(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, db::DbHandle>,
+    bridge: tauri::State<'_, Arc<ext_bridge::ExtBridge>>,
+    hosts: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let saved = state
+        .db()
+        .ok_or("数据库不可用")?
+        .set_excluded_hosts(&hosts)
+        .map_err(|e| e.to_string())?;
+    ext_bridge::refresh_live_states(&app, bridge.inner());
+    let _ = app.emit("library-changed", "excluded");
+    refresh_tray(&app);
+    Ok(saved)
+}
+#[tauri::command]
+fn archive_links(
+    state: tauri::State<'_, db::DbHandle>,
+    from: Option<i64>,
+    to: Option<i64>,
+    query: Option<String>,
+    host: Option<String>,
+    browser: Option<String>,
+    autoclosed_only: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Vec<library::ArchiveLink>, String> {
+    state
+        .db()
+        .ok_or("数据库不可用")?
+        .archive_links(
+            from,
+            to,
+            query.as_deref(),
+            host.as_deref(),
+            browser.as_deref(),
+            autoclosed_only.unwrap_or(false),
+            limit,
+        )
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn archive_stats(state: tauri::State<'_, db::DbHandle>) -> Result<library::ArchiveStats, String> {
+    state
+        .db()
+        .ok_or("数据库不可用")?
+        .archive_stats(autoclose::local_day_start_or_fallback(unix_now()))
+        .map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct ExtStatusInfo {
+    status: &'static str,
+    connections: usize,
+    browsers: Vec<String>,
+    ws_addr: String,
+}
+#[tauri::command]
+fn ext_status(bridge: tauri::State<'_, Arc<ext_bridge::ExtBridge>>) -> ExtStatusInfo {
+    let (live, connections, browsers) = bridge.status();
+    ExtStatusInfo {
+        status: if live { "live" } else { "offline" },
+        connections,
+        browsers,
+        ws_addr: ext_bridge::ws_addr(),
+    }
+}
+#[tauri::command]
+fn live_tabs_snapshot(
+    state: tauri::State<'_, db::DbHandle>,
+    bridge: tauri::State<'_, Arc<ext_bridge::ExtBridge>>,
+) -> Vec<serde_json::Value> {
+    match state.db().and_then(|db| db.live_policy().ok()) {
+        Some((settings, excluded)) => bridge.live_snapshot(&settings, &excluded),
+        None => bridge.live_snapshot(&autoclose::AutocloseSettings::default(), &[]),
+    }
+}
+
+#[tauri::command]
+fn autostart_status(app: tauri::AppHandle) -> lifecycle::AutostartStatus {
+    use tauri_plugin_autostart::ManagerExt;
+    match app.autolaunch().is_enabled() {
+        Ok(enabled) => lifecycle::AutostartStatus {
+            supported: true,
+            enabled,
+            reason: String::new(),
+        },
+        Err(e) => lifecycle::AutostartStatus {
+            supported: false,
+            enabled: false,
+            reason: format!("无法读取系统自启动状态：{e}"),
+        },
+    }
+}
+#[tauri::command]
+fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    (if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    })
+    .map_err(|e| format!("设置登录自启动失败：{e}"))?;
+    match manager.is_enabled() {
+        Ok(actual) if actual == enabled => Ok(()),
+        Ok(actual) => Err(format!(
+            "自启动状态校验不一致（期望 {enabled}，实际 {actual}）"
+        )),
+        Err(e) => Err(format!("无法回读自启动状态：{e}")),
+    }
+}
+
+#[tauri::command]
+fn reveal_data_dir(app: tauri::AppHandle) -> Result<(), String> {
+    let path = data_dir(&app)?;
+    browsers::reveal_in_finder(path.display().to_string())
+}
+
+fn notify_settings_changed(
+    app: &tauri::AppHandle,
+    bridge: &Arc<ext_bridge::ExtBridge>,
+    settings: &autoclose::AutocloseSettings,
+) {
+    let _ = app.emit("autoclose-settings-changed", settings);
+    let _ = app.emit("library-changed", "settings");
+    ext_bridge::refresh_live_states(app, bridge);
+    refresh_tray(app);
+}
+
+#[derive(Default)]
+struct TrayState {
+    icon: Mutex<Option<TrayIcon>>,
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn read_settings(app: &tauri::AppHandle) -> Option<autoclose::AutocloseSettings> {
+    app.try_state::<db::DbHandle>()
+        .and_then(|s| s.db().and_then(|db| db.autoclose_settings().ok()))
+}
+
+fn tray_toggle(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<db::DbHandle>() else {
+        return;
+    };
+    let Some(db) = state.db() else {
+        return;
+    };
+    let result = db.with_autoclose_settings(|conn, mut cur| {
+        if !cur.enabled && cur.allowed_browsers.is_empty() {
+            return Ok(None);
+        }
+        cur.enabled = !cur.enabled;
+        autoclose::patch(
+            conn,
+            autoclose::AutocloseSettingsPatch {
+                enabled: Some(cur.enabled),
+                ..Default::default()
+            },
+            unix_now(),
+        )
+        .map(Some)
+    });
+    match result {
+        Ok(Ok(None)) => {
+            show_main(app);
+            let _ = app.emit("tray-notice", "请先授权至少一个浏览器，再开启精简模式。");
+        }
+        Ok(Ok(Some(saved))) => {
+            if let Some(bridge) = app.try_state::<Arc<ext_bridge::ExtBridge>>() {
+                notify_settings_changed(app, bridge.inner(), &saved);
+            }
+        }
+        _ => {}
+    }
+}
+fn tray_pause(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<db::DbHandle>() else {
+        return;
+    };
+    let Some(db) = state.db() else {
+        return;
+    };
+    let now = unix_now();
+    let result = db.with_autoclose_settings(|conn, cur| {
+        let paused_until = if cur.is_paused_at(now) {
+            0
+        } else {
+            now + 30 * 60
+        };
+        autoclose::patch(
+            conn,
+            autoclose::AutocloseSettingsPatch {
+                paused_until: Some(paused_until),
+                ..Default::default()
+            },
+            now,
+        )
+    });
+    if let Ok(Ok(saved)) = result {
+        if let Some(bridge) = app.try_state::<Arc<ext_bridge::ExtBridge>>() {
+            notify_settings_changed(app, bridge.inner(), &saved);
+        }
+    }
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<TrayIcon> {
+    let menu = build_tray_menu(app)?;
+    TrayIconBuilder::new()
+        .icon(
+            app.default_window_icon()
+                .cloned()
+                .expect("default window icon")
+                .into(),
+        )
+        .tooltip("精简标签 · TabSlimmer")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main(app),
+            "toggle" => tray_toggle(app),
+            "pause" => tray_pause(app),
+            "quit" => {
+                if let Some(state) = app.try_state::<db::DbHandle>() {
+                    if let Some(db) = state.db() {
+                        let _ = db.end_all_sessions(unix_now());
+                    }
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(&tray.app_handle());
+            }
+        })
+        .build(app)
+}
+
+fn build_tray_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
+    let settings = read_settings(app.handle()).unwrap_or_default();
+    let toggle = if settings.enabled {
+        "精简模式：已开启"
+    } else {
+        "精简模式：已关闭"
+    };
+    let pause = if settings.is_paused_at(unix_now()) {
+        "恢复精简模式"
+    } else {
+        "暂停 30 分钟"
+    };
+    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", toggle, true, None::<&str>)?;
+    let pause = MenuItem::with_id(app, "pause", pause, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    Menu::with_items(app, &[&show, &toggle, &pause, &quit])
+}
+
+pub(crate) fn refresh_tray(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    let Ok(icon) = state.icon.lock() else {
+        return;
+    };
+    let Some(icon) = icon.as_ref() else {
+        return;
+    };
+    if let Ok(menu) = build_tray_menu_from_handle(app) {
+        let _ = icon.set_menu(Some(menu));
+    }
+    let settings = read_settings(app).unwrap_or_default();
+    let count = app
+        .try_state::<db::DbHandle>()
+        .and_then(|s| {
+            s.db().and_then(|db| {
+                db.autoclose_summary(autoclose::local_day_start_or_fallback(unix_now()), 1)
+                    .ok()
+            })
+        })
+        .map(|s| s.today_count)
+        .unwrap_or(0);
+    let state_text = if settings.enabled {
+        "精简模式已开启"
+    } else {
+        "精简模式已关闭"
+    };
+    let _ = icon.set_tooltip(Some(&format!("精简标签 · {state_text} · 今日已关 {count}")));
+}
+fn build_tray_menu_from_handle(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let settings = read_settings(app).unwrap_or_default();
+    let toggle = if settings.enabled {
+        "精简模式：已开启"
+    } else {
+        "精简模式：已关闭"
+    };
+    let pause = if settings.is_paused_at(unix_now()) {
+        "恢复精简模式"
+    } else {
+        "暂停 30 分钟"
+    };
+    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", toggle, true, None::<&str>)?;
+    let pause = MenuItem::with_id(app, "pause", pause, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    Menu::with_items(app, &[&show, &toggle, &pause, &quit])
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run(context: tauri::Context<tauri::Wry>) {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .invoke_handler(tauri::generate_handler![
+            set_always_on_top,
+            app_info,
+            autoclose_get,
+            autoclose_set,
+            autoclose_recent_log,
+            excluded_hosts_get,
+            excluded_hosts_set,
+            archive_links,
+            archive_stats,
+            open::open_urls,
+            ext_bridge::ext_command,
+            ext_status,
+            live_tabs_snapshot,
+            autostart_status,
+            set_launch_at_login,
+            browsers::detect_browsers,
+            browsers::open_ext_page,
+            browsers::reveal_in_finder,
+            reveal_data_dir
+        ])
+        .setup(|app| {
+            let dir = data_dir_override().or_else(|| app.path().app_data_dir().ok());
+            let handle = match &dir {
+                Some(dir) => db::DbHandle::open(&dir.join(db::DB_FILE_NAME)),
+                None => db::DbHandle::Failed(db::DbStatus {
+                    path: String::new(),
+                    schema_version: None,
+                    state: db::DbState::Error,
+                    error: Some("应用数据目录不可解析".into()),
+                }),
+            };
+            app.manage(handle);
+            let bridge = Arc::new(ext_bridge::ExtBridge::default());
+            app.manage(bridge.clone());
+            app.manage(TrayState::default());
+            if let Ok(icon) = setup_tray(app) {
+                if let Some(state) = app.try_state::<TrayState>() {
+                    if let Ok(mut slot) = state.icon.lock() {
+                        *slot = Some(icon);
+                    }
+                }
+            }
+            ext_bridge::start(app.handle().clone(), bridge);
+            let tray_app = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                refresh_tray(&tray_app);
+            });
+            Ok(())
+        })
+        .build(context)
+        .expect("error while building TabSlimmer")
+        .run(|app, event| match event {
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == "main"
+                && lifecycle::on_close_request() == lifecycle::CloseOutcome::HideToTray =>
+            {
+                api.prevent_close();
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+                if let Some(state) = app.try_state::<db::DbHandle>() {
+                    if let Some(db) = state.db() {
+                        let _ = db.end_all_sessions(unix_now());
+                    }
+                }
+            }
+            _ => {}
+        });
+}
