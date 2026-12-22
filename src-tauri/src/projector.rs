@@ -100,11 +100,38 @@ pub struct ConnProjector {
     idle: bool,
     open_visit: Option<OpenVisit>,
     last_use: HashMap<i64, i64>,
+    /// Recently closed/replaced tab IDs → unix second. Prevents stale in-flight
+    /// `tab_upsert` / `active_changed` events (e.g. after `tabs.discard` triggers
+    /// `onUpdated` + `onReplaced` in Chromium/Edge) from resurrecting ghost tabs.
+    closed_tabs: HashMap<i64, i64>,
 }
+
+const CLOSED_TAB_TTL_SECS: i64 = 60;
+const CLOSED_TAB_CAP: usize = 512;
 
 impl ConnProjector {
     pub fn new() -> Self {
         Self::default()
+    }
+    fn mark_closed(&mut self, tab_id: i64, at: i64) {
+        if self.closed_tabs.len() >= CLOSED_TAB_CAP {
+            self.closed_tabs
+                .retain(|_, closed_at| at.saturating_sub(*closed_at) <= CLOSED_TAB_TTL_SECS);
+            if self.closed_tabs.len() >= CLOSED_TAB_CAP {
+                self.closed_tabs.clear();
+            }
+        }
+        self.closed_tabs.insert(tab_id, at);
+    }
+    fn is_recently_closed(&mut self, tab_id: i64, at: i64) -> bool {
+        let Some(&closed_at) = self.closed_tabs.get(&tab_id) else {
+            return false;
+        };
+        if at.saturating_sub(closed_at) <= CLOSED_TAB_TTL_SECS {
+            return true;
+        }
+        self.closed_tabs.remove(&tab_id);
+        false
     }
     pub fn reload_live(&mut self, db: &LibraryDb, session: &str) -> Result<(), DbError> {
         let old_display: HashMap<_, _> = self
@@ -131,6 +158,7 @@ impl ConnProjector {
         session: &str,
         snap: &crate::snapshot::Snapshot,
     ) -> Result<(), DbError> {
+        self.closed_tabs.clear();
         self.reload_live(db, session)?;
         let excluded = db.excluded_hosts()?;
         let active_seen = snap.tabs.iter().any(|tab| tab.active);
@@ -339,6 +367,9 @@ impl ConnProjector {
     ) -> Result<(), DbError> {
         match event {
             TabEvent::TabUpsert { at, tab, .. } => {
+                if self.is_recently_closed(tab.tab_id, *at) {
+                    return Ok(());
+                }
                 self.merge_last_use_ms(tab.tab_id, tab.last_access_at);
                 if tab.active {
                     self.active_by_window
@@ -401,6 +432,9 @@ impl ConnProjector {
                 tab_id,
                 ..
             } => {
+                if self.is_recently_closed(*tab_id, *at) {
+                    return Ok(());
+                }
                 self.ensure_tab(tx, session, *tab_id)?;
                 if let Some(tab) = self.tabs.get_mut(tab_id) {
                     if tab.window_id == 0 {
@@ -423,6 +457,7 @@ impl ConnProjector {
                 self.tabs.remove(tab_id);
                 self.last_use.remove(tab_id);
                 self.active_by_window.retain(|_, id| id != tab_id);
+                self.mark_closed(*tab_id, *at);
                 self.refresh_visit(tx, browser, tz, *at)?;
             }
             TabEvent::WindowFocusChanged {
@@ -784,5 +819,115 @@ mod tests {
         assert_eq!(link_last_seen, 100);
         assert_eq!(visit_last_seen, 100);
         assert_eq!(visit_ended, Some(100));
+    }
+
+    #[test]
+    fn stale_upsert_after_tab_closed_does_not_resurrect_tab() {
+        let dir = tempdir().unwrap();
+        let db = LibraryDb::open(&dir.path().join("slimmer.db")).unwrap();
+        let snapshot = Snapshot {
+            snapshot_id: "s".into(),
+            browser: "edge".into(),
+            browser_product: "edge".into(),
+            tabs: vec![SnapshotTab {
+                tab_id: 10,
+                window_id: 1,
+                url: "https://example.com/a".into(),
+                title: "A".into(),
+                ..Default::default()
+            }],
+        };
+        db.apply_snapshot("session", &snapshot, 100).unwrap();
+        let mut projector = ConnProjector::new();
+        projector
+            .reload_live_from_snapshot(&db, "session", &snapshot)
+            .unwrap();
+        {
+            let mut conn = db.lock_conn().unwrap();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            projector
+                .apply_one(
+                    &tx,
+                    "session",
+                    "edge",
+                    0,
+                    &TabEvent::TabClosed {
+                        seq: 1,
+                        at: 101,
+                        tab_id: 10,
+                        window_id: 1,
+                    },
+                )
+                .unwrap();
+            // Stale onUpdated upsert for the replaced tabId arrives after tab_closed
+            projector
+                .apply_one(
+                    &tx,
+                    "session",
+                    "edge",
+                    0,
+                    &TabEvent::TabUpsert {
+                        seq: 2,
+                        at: 102,
+                        tab: crate::events::EventTab {
+                            tab_id: 10,
+                            window_id: 1,
+                            index: 0,
+                            url: "https://example.com/a".into(),
+                            title: "A".into(),
+                            favicon_url: String::new(),
+                            group_title: String::new(),
+                            group_color: String::new(),
+                            group_id: -1,
+                            pinned: false,
+                            muted: false,
+                            audible: false,
+                            discarded: false,
+                            kept: false,
+                            status: "complete".into(),
+                            last_access_at: 0,
+                            active: false,
+                        },
+                    },
+                )
+                .unwrap();
+            // Replacement tabId arrives cleanly
+            projector
+                .apply_one(
+                    &tx,
+                    "session",
+                    "edge",
+                    0,
+                    &TabEvent::TabUpsert {
+                        seq: 3,
+                        at: 102,
+                        tab: crate::events::EventTab {
+                            tab_id: 99,
+                            window_id: 1,
+                            index: 0,
+                            url: "https://example.com/a".into(),
+                            title: "A".into(),
+                            favicon_url: String::new(),
+                            group_title: String::new(),
+                            group_color: String::new(),
+                            group_id: -1,
+                            pinned: false,
+                            muted: false,
+                            audible: false,
+                            discarded: true,
+                            kept: false,
+                            status: "complete".into(),
+                            last_access_at: 0,
+                            active: false,
+                        },
+                    },
+                )
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        assert!(!projector.tabs.contains_key(&10));
+        assert!(projector.tabs.get(&99).is_some_and(|t| t.display.discarded));
     }
 }

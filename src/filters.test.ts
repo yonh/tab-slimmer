@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildArchiveQuery, rangeFromSec, findOnlineTab, rowActionFor, preferredOpenTarget, reopenTargetForBrowser, groupLiveTabs, filterLiveGroups } from './filters';
-import type { LiveStatePayload, ArchiveLink } from './types';
+import { buildArchiveQuery, rangeFromSec, findOnlineTab, rowActionFor, preferredOpenTarget, reopenTargetForBrowser, groupLiveTabs, filterLiveGroups, isTabFreezable, freezableLiveTabs } from './filters';
+import type { LiveStatePayload, ArchiveLink, LiveTab } from './types';
 
 const NOW = 1_700_000_000;
 
@@ -88,6 +88,48 @@ describe('groupLiveTabs', () => {
     });
     expect(filterLiveGroups(groups, 'firefox').map((group) => group.sessionId)).toEqual(['firefox']);
     expect(filterLiveGroups(groups, '')).toHaveLength(3);
+  });
+});
+
+describe('isTabFreezable & freezableLiveTabs', () => {
+  function tab(overrides: Partial<LiveTab>): LiveTab {
+    return {
+      id: 1, windowId: 1, index: 0, url: 'https://example.com', title: 'Example', host: 'example.com',
+      status: 'complete', pinned: false, muted: false, audible: false, discarded: false, active: false,
+      kept: false, lastUseSec: null, hasLink: false, protection: 'none',
+      ...overrides,
+    };
+  }
+
+  it('allows inactive http/https tabs regardless of archive protection state', () => {
+    expect(isTabFreezable(tab({ protection: 'none' }))).toBe(true);
+    expect(isTabFreezable(tab({ protection: 'whitelisted' }))).toBe(true);
+    expect(isTabFreezable(tab({ protection: 'excluded' }))).toBe(true);
+    expect(isTabFreezable(tab({ protection: 'no_record' }))).toBe(true);
+    expect(isTabFreezable(tab({ protection: 'window_freshest' }))).toBe(true);
+    expect(isTabFreezable(tab({ protection: 'unknown_use' }))).toBe(true);
+    expect(isTabFreezable(tab({ url: 'http://120.79.152.81/' }))).toBe(true);
+    expect(isTabFreezable(tab({ audible: true, muted: true }))).toBe(true);
+    expect(isTabFreezable(tab({ audible: true, muted: false }))).toBe(true);
+  });
+
+  it('skips active, discarded, pinned, kept, and non-http tabs', () => {
+    expect(isTabFreezable(tab({ active: true }))).toBe(false);
+    expect(isTabFreezable(tab({ discarded: true }))).toBe(false);
+    expect(isTabFreezable(tab({ pinned: true }))).toBe(false);
+    expect(isTabFreezable(tab({ kept: true }))).toBe(false);
+    expect(isTabFreezable(tab({ url: 'chrome://extensions' }))).toBe(false);
+    expect(isTabFreezable(tab({ url: 'edge://newtab' }))).toBe(false);
+    expect(isTabFreezable(tab({ url: 'about:blank' }))).toBe(false);
+    expect(isTabFreezable(tab({ url: 'chrome-extension://abc/onetab.html' }))).toBe(false);
+  });
+
+  it('collects eligible tabs across windows in order', () => {
+    const result = freezableLiveTabs([
+      { tabs: [tab({ id: 1, active: true }), tab({ id: 2 }), tab({ id: 3, discarded: true })] },
+      { tabs: [tab({ id: 4, pinned: true }), tab({ id: 5, url: 'https://news.example.com' })] },
+    ]);
+    expect(result.map((t) => t.id)).toEqual([2, 5]);
   });
 });
 

@@ -1,4 +1,5 @@
 /** filters.ts — 时间范围 / 浏览器 / 仅自动关闭筛选参数构造，以及在线链接匹配分流 */
+import { isHttpUrl } from './escape';
 import type { ArchiveLink, BrowserKind, LiveBrowserProduct, LiveStatePayload, LiveTab } from './types';
 
 export type TimeRangeId = 'all' | '1h' | 'today' | '7d' | '30d';
@@ -164,4 +165,25 @@ export function filterLiveGroups(
     if (windows.length > 0 || (!q && Object.hasOwn(windowExclusions, group.sessionId))) filtered.push({ ...group, windows });
   }
   return filtered;
+}
+
+/**
+ * 判断在线标签是否适合一键休眠（释放内存）。
+ * 与自动归档开关/浏览器授权无关；手动一键休眠包含播放中的后台标签（若需保留请先点锁定保持）。
+ * 仅跳过当前活动、已休眠、固定、已保持和非网页标签。
+ */
+export function isTabFreezable(tab: LiveTab): boolean {
+  if (tab.active || tab.discarded || tab.pinned || tab.kept) return false;
+  return isHttpUrl(tab.url);
+}
+
+/** 收集一组窗口中可休眠的在线标签（保持窗口/标签展示顺序）。 */
+export function freezableLiveTabs(windows: readonly { tabs: readonly LiveTab[] }[]): LiveTab[] {
+  const out: LiveTab[] = [];
+  for (const w of windows) {
+    for (const tab of w.tabs) {
+      if (isTabFreezable(tab)) out.push(tab);
+    }
+  }
+  return out;
 }

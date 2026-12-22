@@ -2,7 +2,7 @@
 import {
   PanelsTopLeft, AppWindow, Pin, PinOff, Settings, Search, X, Check, Copy, Folder, Volume2, Lock, LockOpen, Globe, ChevronDown, ChevronRight,
   Clock, RotateCcw, ExternalLink, ShieldAlert, ShieldCheck, RefreshCw, CircleAlert, CircleCheck,
-  Play, Pause, ListTree, Archive, History, Layers, Info, Database, Zap, SquareArrowOutUpRight, Locate,
+  Play, Pause, ListTree, Archive, History, Layers, Info, Database, Zap, SquareArrowOutUpRight, Locate, Moon,
 } from 'lucide';
 
 type LucideNode = readonly unknown[];
@@ -15,7 +15,7 @@ const MAP: Record<string, LucideNode> = {
   refresh: RefreshCw, error: CircleAlert, ok: CircleCheck, play: Play, pause: Pause, tabs: ListTree,
   archive: Archive, history: History, layers: Layers, info: Info, database: Database, zap: Zap,
   locate: Locate, open: SquareArrowOutUpRight,
-  chevronDown: ChevronDown, chevronRight: ChevronRight,
+  chevronDown: ChevronDown, chevronRight: ChevronRight, moon: Moon,
 };
 
 function nodeToSvg(n: IconNodeShape): string {

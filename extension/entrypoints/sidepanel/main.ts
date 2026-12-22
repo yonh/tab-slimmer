@@ -154,11 +154,11 @@ function windowTabsHtml(tabs: TabSnapshot[]): string {
 function tabRow(t: TabSnapshot): string {
   const badges: string[] = [];
   if (t.audible) badges.push('🔊');
-  if (t.discarded) badges.push('❄');
+  if (t.discarded) badges.push('🌙');
   if (t.muted) badges.push('🔇');
   const discardButton = import.meta.env.FIREFOX
     ? ''
-    : `<button data-act="discard" title="${t.active ? '活动标签无法冻结' : '冻结释放内存'}" ${t.discarded || t.active ? 'disabled' : ''}>❄</button>`;
+    : `<button data-act="discard" title="${t.active ? '活动标签无法休眠' : '休眠以释放内存'}" ${t.discarded || t.active ? 'disabled' : ''}>🌙</button>`;
   return `
   <div class="row ${t.active ? 'active' : ''}" data-kind="tab" data-id="${t.id}" data-host="${escapeHtml(t.host)}" title="${escapeHtml(t.url)}">
     <img class="favicon" src="${escapeHtml(faviconFor(t.url, t.favIconUrl))}" alt="" />

@@ -7,6 +7,31 @@ import type { LinkStatus } from './connection';
 import type { ArchiveFilterState } from './filters';
 
 export type TabName = 'archive' | 'log' | 'live';
+export type TabCloseMode = 'animated' | 'instant';
+
+const TAB_CLOSE_MODE_KEY = 'tab-slimmer-close-mode';
+
+export function loadTabCloseMode(): TabCloseMode {
+  try {
+    return localStorage.getItem(TAB_CLOSE_MODE_KEY) === 'instant' ? 'instant' : 'animated';
+  } catch {
+    return 'animated';
+  }
+}
+
+export function saveTabCloseMode(mode: TabCloseMode): void {
+  try {
+    localStorage.setItem(TAB_CLOSE_MODE_KEY, mode);
+  } catch {
+    // 忽略写入失败：刷新后回退默认动画倒计时模式
+  }
+}
+
+export interface ClosingTabState {
+  startedAt: number;
+  durationMs: number;
+  phase: 'countdown' | 'closing' | 'exiting';
+}
 
 export interface AppState {
   tauri: boolean;
@@ -42,6 +67,9 @@ export interface AppState {
   liveQuery: string;
   logQuery: string;
   collapsedLiveBrowsers: string[];
+  freezingProgress: Record<string, { done: number; total: number }>;
+  closingTabs: Record<string, ClosingTabState>;
+  tabCloseMode: TabCloseMode;
   tab: TabName;
   alwaysOnTop: boolean;
 }
@@ -74,6 +102,9 @@ export function createInitialState(tauri: boolean): AppState {
     liveQuery: '',
     logQuery: '',
     collapsedLiveBrowsers: [],
+    freezingProgress: {},
+    closingTabs: {},
+    tabCloseMode: loadTabCloseMode(),
     tab: 'live',
     alwaysOnTop: false,
   };

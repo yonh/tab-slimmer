@@ -1,4 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'wxt';
+
+const pkgVersion = JSON.parse(
+  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+).version as string;
 
 // 一份源码，多浏览器构建：
 //   npm run build          → .output/chrome-mv3
@@ -10,8 +15,8 @@ export default defineConfig({
     return {
       name: '竖排标签栏 Vertical Tabs Sidebar',
       description:
-        '竖直侧边栏展示所有标签页，统计高频访问标签（激活次数 + 活跃时长），支持关注/固定/冻结与快速切换。',
-      version: '0.0.1',
+        '竖直侧边栏展示所有标签页，统计高频访问标签（激活次数 + 活跃时长），支持关注/固定/休眠与快速切换。',
+      version: pkgVersion,
       permissions: [
         'tabs',
         'storage',

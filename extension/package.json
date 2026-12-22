@@ -1,8 +1,8 @@
 {
   "name": "vertical-tabs-wxt",
-  "description": "竖直侧边栏展示所有标签页，统计高频访问标签（激活次数 + 活跃时长），支持关注/固定/冻结与快速切换。",
+  "description": "竖直侧边栏展示所有标签页，统计高频访问标签（激活次数 + 活跃时长），支持关注/固定/休眠与快速切换。",
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.3",
   "type": "module",
   "scripts": {
     "dev": "wxt",

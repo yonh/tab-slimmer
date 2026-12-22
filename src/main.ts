@@ -7,13 +7,13 @@ import './app.css';
 import type {
   AppInfo, AutocloseSettingsPatch, AutostartStatus, ExtEventPayload, ExtStatusInfo, LiveStatePayload,
 } from './types';
-import { createInitialState, type AppState, type TabName } from './state';
+import { createInitialState, saveTabCloseMode, type AppState, type ClosingTabState, type TabCloseMode, type TabName } from './state';
 import { Store } from './store';
 import { api, errText, isTauri } from './tapi';
 import { parseExtEvent, subscribeAll } from './events';
 import { deriveLinkStatus, loadEverConnected, markEverConnected, LINK_STATUS_TEXT } from './connection';
 import { normalizeAutoclose, normalizeHosts, parseHostList, formatHostList } from './normalize';
-import { buildArchiveQuery, findOnlineTab } from './filters';
+import { buildArchiveQuery, findOnlineTab, groupLiveTabs, filterLiveGroups, freezableLiveTabs } from './filters';
 import { isHttpUrl } from './escape';
 import { BROWSERS, EXT_RELEASE_URL, resolveBuildDir, type BrowserEntry } from './browser-registry';
 import { renderIcon } from './icons';
@@ -26,6 +26,18 @@ const store = new Store(createInitialState(tauri));
 
 // ---------------- DOM 骨架 ----------------
 const app = document.getElementById('app')!;
+const hostUrlPreview = document.createElement('div');
+hostUrlPreview.className = 'host-url-preview hidden';
+hostUrlPreview.setAttribute('aria-hidden', 'true');
+document.body.appendChild(hostUrlPreview);
+const undoTray = document.createElement('section');
+undoTray.className = 'undo-tray hidden';
+undoTray.setAttribute('aria-label', '最近关闭的标签');
+const undoTrayHeading = document.createElement('div');
+undoTrayHeading.className = 'undo-tray-heading';
+undoTrayHeading.textContent = '已关闭标签 · 倒计时内可撤销';
+undoTray.append(undoTrayHeading);
+document.body.appendChild(undoTray);
 let modal: 'settings' | 'guide' | null = null;
 let guideInstalled = new Set<string>();
 let guideDetectError = '';
@@ -34,6 +46,279 @@ let guideActiveBrowser: string | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingUpdate: Update | null = null;
 let updateCheckInFlight = false;
+let hostUrlPreviewTimer: ReturnType<typeof setTimeout> | null = null;
+let hostUrlPreviewTarget: HTMLElement | null = null;
+const UNDO_CLOSE_MS = 8_000;
+interface PendingTabUndo {
+  session: string;
+  windowId: number;
+  index: number;
+  url: string;
+  pinned: boolean;
+  kept: boolean;
+  expiresAt: number;
+  restoring: boolean;
+  element: HTMLElement;
+  countdown: HTMLElement;
+  button: HTMLButtonElement;
+}
+const pendingTabUndos = new Map<string, PendingTabUndo>();
+const CLOSE_COUNTDOWN_MS = 3_000;
+const CLOSE_EXIT_MS = 180;
+interface ActiveTabClose {
+  session: string;
+  tabId: number;
+  mode: TabCloseMode;
+  timer: ReturnType<typeof setTimeout> | null;
+  phase: ClosingTabState['phase'];
+}
+const closingJobs = new Map<string, ActiveTabClose>();
+let undoTimer: ReturnType<typeof setInterval> | null = null;
+let nextUndoId = 0;
+
+function refreshUndoTray(): void {
+  const now = Date.now();
+  for (const [id, pending] of pendingTabUndos) {
+    if (!pending.restoring && pending.expiresAt <= now) {
+      pendingTabUndos.delete(id);
+      pending.element.remove();
+      continue;
+    }
+    pending.countdown.textContent = pending.restoring
+      ? '正在恢复…'
+      : Math.ceil((pending.expiresAt - now) / 1000) + ' 秒后失效';
+  }
+  undoTray.classList.toggle('hidden', pendingTabUndos.size === 0);
+  if (pendingTabUndos.size === 0 && undoTimer !== null) {
+    clearInterval(undoTimer);
+    undoTimer = null;
+  }
+}
+
+function addPendingTabUndo(session: string, tab: LiveStatePayload['tabs'][number]): void {
+  const id = String(++nextUndoId);
+  const item = document.createElement('div');
+  item.className = 'undo-tray-item';
+  const details = document.createElement('div');
+  details.className = 'undo-tray-details';
+  const title = document.createElement('div');
+  title.className = 'undo-tray-title ellipsis';
+  title.textContent = tab.title || tab.url || '(无标题)';
+  title.title = tab.url;
+  const countdown = document.createElement('div');
+  countdown.className = 'undo-tray-countdown';
+  details.append(title, countdown);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn small undo-tray-button';
+  button.dataset.act = 'undo-close-tab';
+  button.dataset.undoId = id;
+  button.textContent = '撤销';
+  button.setAttribute('aria-label', '恢复标签：' + (tab.title || tab.url || '无标题'));
+  item.append(details, button);
+  undoTray.append(item);
+  pendingTabUndos.set(id, {
+    session, windowId: tab.windowId, index: tab.index, url: tab.url,
+    pinned: tab.pinned, kept: tab.kept,
+    expiresAt: Date.now() + UNDO_CLOSE_MS, restoring: false, element: item, countdown, button,
+  });
+  if (undoTimer === null) undoTimer = setInterval(refreshUndoTray, 200);
+  refreshUndoTray();
+}
+
+function setClosingTabState(key: string, next: ClosingTabState | null): void {
+  const prev = store.get().closingTabs;
+  if (next === null) {
+    if (!(key in prev)) return;
+    const copy = { ...prev };
+    delete copy[key];
+    store.update({ closingTabs: copy });
+  } else {
+    store.update({ closingTabs: { ...prev, [key]: next } });
+  }
+}
+
+function clearClosingJob(key: string): void {
+  const job = closingJobs.get(key);
+  if (job?.timer !== null && job?.timer !== undefined) clearTimeout(job.timer);
+  closingJobs.delete(key);
+  setClosingTabState(key, null);
+}
+
+function cancelAllClosingJobs(sessionFilter?: string): void {
+  const removedKeys: string[] = [];
+  for (const [key, job] of closingJobs) {
+    if (sessionFilter && job.session !== sessionFilter) continue;
+    if (job.timer !== null) clearTimeout(job.timer);
+    closingJobs.delete(key);
+    removedKeys.push(key);
+  }
+  if (removedKeys.length === 0) return;
+  if (!sessionFilter) {
+    store.update({ closingTabs: {} });
+    return;
+  }
+  const copy = { ...store.get().closingTabs };
+  for (const key of removedKeys) delete copy[key];
+  store.update({ closingTabs: copy });
+}
+
+function reconcileClosingTabs(): void {
+  const connections = store.get().connections;
+  const removedKeys: string[] = [];
+  for (const [key, job] of closingJobs) {
+    if (job.phase === 'closing') continue;
+    const exists = connections[job.session]?.tabs.some((item) => item.id === job.tabId) ?? false;
+    if (!exists) {
+      if (job.timer !== null) clearTimeout(job.timer);
+      closingJobs.delete(key);
+      removedKeys.push(key);
+    }
+  }
+  if (removedKeys.length === 0) return;
+  const copy = { ...store.get().closingTabs };
+  for (const key of removedKeys) delete copy[key];
+  store.update({ closingTabs: copy });
+}
+
+function findTabRow(session: string, tabId: number): HTMLElement | null {
+  const targetKey = 'tab:' + session + ':' + tabId;
+  const rows = app.querySelectorAll<HTMLElement>('.tab-item[data-key]');
+  for (const row of rows) {
+    if (row.getAttribute('data-key') === targetKey) return row;
+  }
+  return null;
+}
+
+function syncDeleteProgressEl(bar: HTMLElement): void {
+  if (bar.getAttribute('data-phase') !== 'countdown') return;
+  const key = bar.getAttribute('data-close-key');
+  if (!key) return;
+  const closing = store.get().closingTabs[key];
+  if (!closing || closing.phase !== 'countdown') return;
+  const elapsed = Math.min(closing.durationMs, Math.max(0, Date.now() - closing.startedAt));
+  bar.style.animationDuration = closing.durationMs + 'ms';
+  bar.style.animationDelay = '-' + elapsed + 'ms';
+}
+
+function syncDeleteProgressInSubtree(node: Element): void {
+  if (node instanceof HTMLElement && node.classList.contains('tab-delete-progress')) {
+    syncDeleteProgressEl(node);
+  }
+  for (const bar of node.querySelectorAll<HTMLElement>('.tab-delete-progress')) {
+    syncDeleteProgressEl(bar);
+  }
+}
+
+function finalizeCloseTab(key: string, job: ActiveTabClose): void {
+  if (closingJobs.get(key) !== job) return;
+  if (job.timer !== null) clearTimeout(job.timer);
+  closingJobs.delete(key);
+  const connections = store.get().connections;
+  const current = connections[job.session];
+  const nextClosing = { ...store.get().closingTabs };
+  delete nextClosing[key];
+  store.update({
+    closingTabs: nextClosing,
+    ...(current
+      ? {
+          connections: {
+            ...connections,
+            [job.session]: {
+              ...current,
+              tabs: current.tabs.filter((item) => item.id !== job.tabId),
+            },
+          },
+        }
+      : {}),
+  });
+  scheduleRender();
+}
+
+async function sendCloseTab(key: string, job: ActiveTabClose, startedAt: number): Promise<void> {
+  const tab = store.get().connections[job.session]?.tabs.find((item) => item.id === job.tabId);
+  if (!tab) {
+    clearClosingJob(key);
+    scheduleRender();
+    return;
+  }
+  job.phase = 'closing';
+  setClosingTabState(key, { startedAt, durationMs: CLOSE_COUNTDOWN_MS, phase: 'closing' });
+  render();
+  try {
+    const result = await api.extCommand({ type: 'close-tab', tabId: job.tabId }, job.session);
+    const error = commandError(result, '浏览器未能关闭标签');
+    if (error) throw new Error(error);
+    if (closingJobs.get(key) !== job) return;
+    if (job.mode === 'instant') {
+      addPendingTabUndo(job.session, tab);
+      toast('标签已关闭，可在倒计时结束前撤销');
+    } else {
+      toast('已关闭标签页');
+    }
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const row = findTabRow(job.session, job.tabId);
+    const height = row ? row.getBoundingClientRect().height : 0;
+    if (reducedMotion || !row || height <= 0) {
+      finalizeCloseTab(key, job);
+      return;
+    }
+    job.phase = 'exiting';
+    setClosingTabState(key, { startedAt, durationMs: CLOSE_COUNTDOWN_MS, phase: 'exiting' });
+    render();
+    const exitingRow = findTabRow(job.session, job.tabId);
+    if (!exitingRow) {
+      finalizeCloseTab(key, job);
+      return;
+    }
+    exitingRow.style.height = height + 'px';
+    void exitingRow.offsetHeight;
+    exitingRow.classList.add('closing-exit-active');
+    exitingRow.style.height = '0px';
+    job.timer = setTimeout(() => { finalizeCloseTab(key, job); }, CLOSE_EXIT_MS);
+  } catch (e) {
+    if (closingJobs.get(key) !== job) return;
+    clearClosingJob(key);
+    scheduleRender();
+    toast('关闭标签失败：' + errText(e), true);
+  }
+}
+
+async function commitCloseTab(key: string): Promise<void> {
+  const job = closingJobs.get(key);
+  if (!job || job.phase !== 'countdown') return;
+  job.timer = null;
+  const startedAt = store.get().closingTabs[key]?.startedAt ?? Date.now();
+  await sendCloseTab(key, job, startedAt);
+}
+
+function hideHostUrlPreview(): void {
+  if (hostUrlPreviewTimer) clearTimeout(hostUrlPreviewTimer);
+  hostUrlPreviewTimer = null;
+  hostUrlPreviewTarget?.classList.remove('previewing');
+  hostUrlPreviewTarget = null;
+  hostUrlPreview.classList.add('hidden');
+}
+
+function showHostUrlPreview(target: HTMLElement): void {
+  if (!target.dataset.preview || hostUrlPreviewTarget === target) return;
+  if (hostUrlPreviewTimer) clearTimeout(hostUrlPreviewTimer);
+  hostUrlPreviewTarget?.classList.remove('previewing');
+  hostUrlPreviewTarget = target;
+  hostUrlPreviewTimer = setTimeout(() => {
+    if (hostUrlPreviewTarget !== target) return;
+    hostUrlPreview.textContent = target.dataset.preview || '';
+    const anchor = target.getBoundingClientRect();
+    const row = target.closest('.row-main')?.getBoundingClientRect();
+    const availableWidth = Math.max(anchor.width, Math.min(row ? row.right - anchor.left : anchor.width, window.innerWidth - anchor.left - 8));
+    hostUrlPreview.style.left = anchor.left + 'px';
+    hostUrlPreview.style.top = anchor.top + 'px';
+    hostUrlPreview.style.width = availableWidth + 'px';
+    target.classList.add('previewing');
+    hostUrlPreview.classList.remove('hidden');
+    hostUrlPreviewTimer = null;
+  }, 100);
+}
 
 function skeleton(): void {
   app.innerHTML =
@@ -96,6 +381,21 @@ function patchHtml(el: HTMLElement, html: string): void {
 
   morphdom(el, next, {
     getNodeKey: (node) => node instanceof Element ? node.id || node.getAttribute('data-key') || undefined : undefined,
+    onBeforeElUpdated: (fromEl, toEl) => {
+      if (fromEl.classList.contains('closing-exit') && toEl.classList.contains('closing-exit')) return false;
+      if (
+        fromEl.classList.contains('tab-delete-progress') &&
+        toEl.classList.contains('tab-delete-progress') &&
+        fromEl.getAttribute('data-phase') === toEl.getAttribute('data-phase')
+      ) {
+        return false;
+      }
+      return true;
+    },
+    onNodeAdded: (node) => {
+      if (node instanceof Element) syncDeleteProgressInSubtree(node);
+      return node;
+    },
   });
 
   if (activeText && activeValue !== null && activeText.isConnected && el.contains(activeText)) {
@@ -126,6 +426,10 @@ function render(): void {
     html = V.renderLiveList(s);
   }
   patchHtml(content, html);
+  if (hostUrlPreviewTarget && !hostUrlPreview.classList.contains('hidden')) {
+    if (hostUrlPreviewTarget.isConnected) hostUrlPreviewTarget.classList.add('previewing');
+    else hideHostUrlPreview();
+  }
 
   renderModal();
 }
@@ -150,6 +454,8 @@ function renderModal(): void {
   if (modal === 'settings') {
     const existing = document.getElementById('modal-root')?.querySelector('[data-modal="settings"]');
     if (existing) {
+      const closeModeBlock = existing.querySelector<HTMLElement>('[data-block="close-mode"]');
+      if (closeModeBlock) patchHtml(closeModeBlock, V.renderCloseModeBlock(s));
       const infoBlock = existing.querySelector<HTMLElement>('[data-block="info"]');
       if (infoBlock) {
         const nextInfo = V.renderInfoBlock(s);
@@ -390,6 +696,7 @@ function mergeSnapshot(list: LiveStatePayload[]): void {
     if (p && typeof p.connection_session_id === 'string') connections[p.connection_session_id] = p;
   }
   store.update({ connections });
+  reconcileClosingTabs();
 }
 
 async function loadLiveSnapshot(): Promise<void> {
@@ -411,6 +718,7 @@ async function applyExtStatus(info: ExtStatusInfo): Promise<void> {
     ...(next === 'live' ? {} : { connections: {} }),
   });
   if (next !== prev) {
+    if (next !== 'live') cancelAllClosingJobs();
     if (next === 'live') void loadLiveSnapshot();
     scheduleRender();
   }
@@ -458,6 +766,7 @@ async function bootstrap(): Promise<void> {
     unlisten = await subscribeAll({
       'ext-status': (st) => {
         if (st === 'offline') {
+          cancelAllClosingJobs();
           store.update({
             linkStatus: loadEverConnected() ? 'interrupted' : 'never',
             extBrowsers: [],
@@ -522,12 +831,14 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('beforeunload', () => {
     try { unlisten?.(); } catch { /* ignore */ }
     clearInterval(tick);
+    cancelAllClosingJobs();
     if (rafId !== null) cancelAnimationFrame(rafId);
     if (refreshTimer) clearTimeout(refreshTimer);
   });
   (import.meta as ImportMeta & { hot?: { dispose: (cb: () => void) => void } }).hot?.dispose(() => {
     try { unlisten?.(); } catch { /* ignore */ }
     clearInterval(tick);
+    cancelAllClosingJobs();
   });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleArchiveRefresh(0); });
 }
@@ -589,6 +900,7 @@ function onExtEvent(raw: unknown): void {
   const payload: ExtEventPayload | null = parseExtEvent(raw);
   if (!payload) return;
   if (payload.type === 'connection_ended') {
+    cancelAllClosingJobs(payload.connection_session_id);
     const next = { ...store.get().connections };
     delete next[payload.connection_session_id];
     store.update({ connections: next });
@@ -599,10 +911,36 @@ function onExtEvent(raw: unknown): void {
   const connections = { ...store.get().connections };
   connections[prev] = payload;
   store.update({ connections });
+  reconcileClosingTabs();
   scheduleRender();
 }
 
 // ---------------- 交互委托 ----------------
+app.addEventListener('pointerover', (e) => {
+  if (!(e.target instanceof Element)) return;
+  const target = e.target.closest<HTMLElement>('.host-copy[data-preview]');
+  if (target) showHostUrlPreview(target);
+});
+app.addEventListener('pointerout', (e) => {
+  if (!(e.target instanceof Element)) return;
+  const target = e.target.closest<HTMLElement>('.host-copy[data-preview]');
+  if (!target || (e.relatedTarget instanceof Node && target.contains(e.relatedTarget))) return;
+  if (hostUrlPreviewTarget === target) hideHostUrlPreview();
+});
+app.addEventListener('focusin', (e) => {
+  if (!(e.target instanceof Element)) return;
+  const target = e.target.closest<HTMLElement>('.host-copy[data-preview]');
+  if (target) showHostUrlPreview(target);
+});
+app.addEventListener('focusout', (e) => {
+  if (!(e.target instanceof Element)) return;
+  const target = e.target.closest<HTMLElement>('.host-copy[data-preview]');
+  if (!target || (e.relatedTarget instanceof Node && target.contains(e.relatedTarget))) return;
+  if (hostUrlPreviewTarget === target) hideHostUrlPreview();
+});
+app.addEventListener('scroll', hideHostUrlPreview, true);
+window.addEventListener('resize', hideHostUrlPreview);
+
 app.addEventListener('click', (e) => {
   const target = (e.target as HTMLElement).closest('[data-act]') as HTMLElement | null;
   if (!target) {
@@ -683,6 +1021,68 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       scheduleRender();
       return;
     }
+    case 'freeze-live-browser': {
+      const session = el.dataset.session || '';
+      if (!session || !s.tauri || session in s.freezingProgress) return;
+      const currentGroups = filterLiveGroups(groupLiveTabs(s.connections), s.liveBrowserFilter, s.liveQuery, s.liveWindowExclusions);
+      const group = currentGroups.find((item) => item.sessionId === session);
+      const targets = group ? freezableLiveTabs(group.windows).map((tab) => tab.id) : [];
+      if (targets.length === 0) {
+        toast('没有可休眠的后台网页标签');
+        return;
+      }
+      store.update({
+        freezingProgress: { ...store.get().freezingProgress, [session]: { done: 0, total: targets.length } },
+      });
+      scheduleRender();
+      let succeeded = 0;
+      let failed = 0;
+      let firstError = '';
+      try {
+        for (let i = 0; i < targets.length; i += 1) {
+          const tabId = targets[i];
+          const liveTab = store.get().connections[session]?.tabs.find((item) => item.id === tabId);
+          if (liveTab && liveTab.discarded) {
+            succeeded += 1;
+          } else if (liveTab) {
+            try {
+              const result = await api.extCommand({ type: 'discard-tab', tabId }, session);
+              const error = commandError(result, '浏览器未能休眠此标签');
+              if (error) {
+                failed += 1;
+                if (!firstError) firstError = error;
+              } else {
+                succeeded += 1;
+              }
+            } catch (e) {
+              failed += 1;
+              if (!firstError) firstError = errText(e);
+            }
+          }
+          store.update({
+            freezingProgress: { ...store.get().freezingProgress, [session]: { done: i + 1, total: targets.length } },
+          });
+          scheduleRender();
+          // 串行节流：给浏览器释放渲染进程和处理替换事件留出喘息时间，避免瞬间卡死
+          if (i + 1 < targets.length) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+        }
+      } finally {
+        const nextProgress = { ...store.get().freezingProgress };
+        delete nextProgress[session];
+        store.update({ freezingProgress: nextProgress });
+        scheduleRender();
+      }
+      if (failed === 0) {
+        toast('已休眠 ' + succeeded + ' 个后台标签，已释放内存');
+      } else if (succeeded > 0) {
+        toast('已休眠 ' + succeeded + ' 个标签，' + failed + ' 个未能休眠（' + firstError + '）', true);
+      } else {
+        toast('休眠失败：' + (firstError || '浏览器未执行休眠'), true);
+      }
+      return;
+    }
     case 'toggle-keep-tab': {
       const session = el.dataset.session || '';
       const tabId = Number(el.dataset.tabId);
@@ -693,6 +1093,10 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
         return;
       }
       const kept = !tab.kept;
+      if (kept && closingJobs.get(session + ':' + tabId)?.phase === 'countdown') {
+        clearClosingJob(session + ':' + tabId);
+        scheduleRender();
+      }
       try {
         const result = await api.extCommand({ type: 'set-tab-kept', tabId, kept }, session);
         const error = commandError(result, '浏览器未能更新保持状态');
@@ -711,16 +1115,86 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       const session = el.dataset.session || '';
       const tabId = Number(el.dataset.tabId);
       const payload = s.connections[session];
-      if (!payload?.tabs.some((item) => item.id === tabId) || !Number.isInteger(tabId)) {
+      const tab = payload?.tabs.find((item) => item.id === tabId);
+      const key = session + ':' + tabId;
+      if (!tab || !Number.isInteger(tabId)) {
         toast('标签状态已变化，请刷新后重试', true);
         return;
       }
+      if (closingJobs.has(key)) return;
+      const startedAt = Date.now();
+      const mode = s.tabCloseMode;
+      const job: ActiveTabClose = { session, tabId, mode, timer: null, phase: mode === 'instant' ? 'closing' : 'countdown' };
+      closingJobs.set(key, job);
+      if (mode === 'instant') {
+        void sendCloseTab(key, job, startedAt);
+        return;
+      }
+      setClosingTabState(key, { startedAt, durationMs: CLOSE_COUNTDOWN_MS, phase: 'countdown' });
+      render();
+      job.timer = setTimeout(() => { void commitCloseTab(key); }, CLOSE_COUNTDOWN_MS);
+      return;
+    }
+    case 'cancel-close-tab': {
+      const session = el.dataset.session || '';
+      const tabId = Number(el.dataset.tabId);
+      const key = session + ':' + tabId;
+      const job = closingJobs.get(key);
+      if (!job || job.phase !== 'countdown') return;
+      clearClosingJob(key);
+      render();
+      return;
+    }
+    case 'undo-close-tab': {
+      const id = el.dataset.undoId || '';
+      const pending = pendingTabUndos.get(id);
+      if (!pending || pending.restoring) return;
+      if (pending.expiresAt <= Date.now()) {
+        refreshUndoTray();
+        return;
+      }
+      pending.restoring = true;
+      pending.button.disabled = true;
+      refreshUndoTray();
       try {
-        const result = await api.extCommand({ type: 'close-tab', tabId }, session);
-        const error = commandError(result, '浏览器未能关闭标签');
+        const result = await api.extCommand({
+          type: 'restore-tab', url: pending.url, windowId: pending.windowId, index: pending.index,
+          pinned: pending.pinned, kept: pending.kept,
+        }, pending.session);
+        const error = commandError(result, '浏览器未能恢复标签');
         if (error) throw new Error(error);
-        toast('已关闭标签页');
-      } catch (e) { toast('关闭标签失败：' + errText(e), true); }
+        pendingTabUndos.delete(id);
+        pending.element.remove();
+        refreshUndoTray();
+        toast('已恢复标签页');
+      } catch (e) {
+        pending.restoring = false;
+        if (pending.expiresAt <= Date.now()) {
+          pendingTabUndos.delete(id);
+          pending.element.remove();
+          refreshUndoTray();
+        } else {
+          pending.button.disabled = false;
+          refreshUndoTray();
+        }
+        toast('恢复标签失败：' + errText(e), true);
+      }
+      return;
+    }
+    case 'copy-tab-url': {
+      const url = el.dataset.url || '';
+      hideHostUrlPreview();
+      if (!url) {
+        toast('没有可复制的网址', true);
+        return;
+      }
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error('剪贴板不可用');
+        await navigator.clipboard.writeText(url);
+        toast('已复制完整 URL');
+      } catch {
+        toast('复制 URL 失败，请检查剪贴板权限', true);
+      }
       return;
     }
     case 'toggle-top': {
@@ -819,6 +1293,15 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       } catch (e) {
         setModalMessage('excluded', '保存失败：' + errText(e), false);
       }
+      return;
+    }
+    case 'set-close-mode': {
+      const mode: TabCloseMode = el.dataset.mode === 'instant' ? 'instant' : 'animated';
+      saveTabCloseMode(mode);
+      store.update({ tabCloseMode: mode });
+      const closeModeBlock = document.getElementById('modal-root')?.querySelector<HTMLElement>('[data-block="close-mode"]');
+      if (closeModeBlock) patchHtml(closeModeBlock, V.renderCloseModeBlock(store.get()));
+      else renderModal();
       return;
     }
     case 'toggle-autostart': {

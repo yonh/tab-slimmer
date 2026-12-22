@@ -2,7 +2,7 @@
   "name": "tab-slimmer",
   "description": "TabSlimmer — 标签归档桌面端（浏览存档 + 自动归档）",
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.3",
   "type": "module",
   "scripts": {
     "dev": "vite",

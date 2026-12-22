@@ -66,8 +66,35 @@ export default defineBackground({
   let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   let syncQueue: Promise<void> = Promise.resolve();
+  let syncInFlight: Promise<void> | null = null;
+  let syncDirty = false;
+  // Track recently closed/replaced tab IDs so late onUpdated upserts cannot
+  // resurrect a ghost tab after tabs.discard / onReplaced fires in Chromium.
+  const recentlyClosedTabIds = new Map<number, number>();
+  const CLOSED_TAB_TTL_MS = 15_000;
+  const CLOSED_TAB_CAP = 512;
 
   const now = () => Date.now();
+
+  function markTabClosed(tabId: number): void {
+    tabIndex.delete(tabId);
+    const ts = now();
+    if (recentlyClosedTabIds.size >= CLOSED_TAB_CAP) {
+      for (const [id, closedAt] of recentlyClosedTabIds) {
+        if (ts - closedAt > CLOSED_TAB_TTL_MS) recentlyClosedTabIds.delete(id);
+      }
+      if (recentlyClosedTabIds.size >= CLOSED_TAB_CAP) recentlyClosedTabIds.clear();
+    }
+    recentlyClosedTabIds.set(tabId, ts);
+  }
+
+  function isRecentlyClosed(tabId: number): boolean {
+    const closedAt = recentlyClosedTabIds.get(tabId);
+    if (closedAt === undefined) return false;
+    if (now() - closedAt <= CLOSED_TAB_TTL_MS) return true;
+    recentlyClosedTabIds.delete(tabId);
+    return false;
+  }
 
   // ---------------- 工具函数 ----------------
 
@@ -261,18 +288,44 @@ export default defineBackground({
     }
     for (const arr of newByWindow.values()) arr.sort((a, b) => a.index - b.index);
 
+    const prevIndex = tabIndex;
     tabIndex = newIndex;
     tabsByWindow = newByWindow;
+    // Reconcile silently vanished tabs (e.g. Edge/Chromium tabs.discard or
+    // Sleeping Tabs replacing a tabId without firing onReplaced/onRemoved).
+    for (const [oldId, oldTab] of prevIndex) {
+      if (!newIndex.has(oldId) && !isRecentlyClosed(oldId)) {
+        markTabClosed(oldId);
+        if (keptTabIds.delete(oldId)) {
+          void persistKeptTabIds().catch((error) => console.error('[vertical-tabs] failed to clear tab lock', error));
+        }
+        pushDesktopEvent({ type: 'tab_closed', tabId: oldId, windowId: oldTab.windowId });
+      }
+    }
     await browser.storage.local.set({ [DB.TABS]: [...tabIndex.values()] });
   }
 
-  /** 事件驱动的同步入口：串行化 + 防抖广播 */
+  /** 事件驱动的同步入口：合并并发请求（single-flight + dirty flag）+ 防抖广播 */
   function scheduleSync(): Promise<void> {
-    syncQueue = syncQueue.then(syncTabs).catch((error) => {
-      console.error('[vertical-tabs] syncTabs failed', error);
-    });
     scheduleBroadcast();
-    return syncQueue;
+    if (syncInFlight) {
+      syncDirty = true;
+      return syncInFlight;
+    }
+    syncInFlight = (async () => {
+      do {
+        syncDirty = false;
+        try {
+          await syncTabs();
+        } catch (error) {
+          console.error('[vertical-tabs] syncTabs failed', error);
+        }
+      } while (syncDirty);
+    })().finally(() => {
+      syncInFlight = null;
+    });
+    syncQueue = syncInFlight;
+    return syncInFlight;
   }
 
   // ---------------- 活跃分段计时 ----------------
@@ -430,7 +483,8 @@ export default defineBackground({
     browser.tabs.onUpdated,
     async (tabId: number, changeInfo: { url?: string; discarded?: boolean }, tab: any) => {
       await ensureReady();
-      // URL 变化 / 被冻结：旧的活跃分段失效，重新按新状态开分段
+      if (isRecentlyClosed(tabId)) return;
+      // URL 变化 / 被休眠：旧的活跃分段失效，重新按新状态开分段
       if (changeInfo.url || changeInfo.discarded) {
         const at = now();
         if (segment && segment.tabId === tabId) endSegment(at);
@@ -453,6 +507,7 @@ export default defineBackground({
 
   addListener(browser.tabs.onRemoved, async (tabId: number, info: { windowId: number }) => {
     await ensureReady();
+    markTabClosed(tabId);
     if (keptTabIds.delete(tabId)) {
       try { await persistKeptTabIds(); }
       catch (error) { console.error('[vertical-tabs] failed to clear tab lock', error); }
@@ -463,6 +518,7 @@ export default defineBackground({
   });
 
   addListener((browser.tabs as any).onCreated, (t: { id?: number }) => {
+    if (typeof t?.id === 'number') recentlyClosedTabIds.delete(t.id);
     const p = scheduleSync();
     void p.then(() => pushTabUpsert(t.id));
     return p;
@@ -474,21 +530,28 @@ export default defineBackground({
       return p;
     });
   }
-  addListener((browser.tabs as any).onReplaced, async (addedTabId: number, removedTabId: number) => {
-    await ensureReady();
-    // 被替换的旧 tabId 就此消失：不发 tab_closed 会成为桌面端投影里的幽灵标签
-    if (typeof removedTabId === 'number') {
+  async function handleTabReplaced(
+    addedTabId: number | undefined,
+    removedTabId: number | undefined,
+    fallbackWindowId = -1,
+  ): Promise<void> {
+    // 被替换的旧 tabId 就此消失：不发 tab_closed 会成为桌面端投影里的幽灵标签。
+    // 用 isRecentlyClosed 去重，确保 onReplaced / discard-tab / syncTabs 只发一次。
+    if (typeof removedTabId === 'number' && !isRecentlyClosed(removedTabId)) {
       const gone = tabIndex.get(removedTabId);
-      if (keptTabIds.delete(removedTabId)) {
+      markTabClosed(removedTabId);
+      if (typeof addedTabId === 'number' && keptTabIds.delete(removedTabId)) {
         keptTabIds.add(addedTabId);
         try { await persistKeptTabIds(); }
         catch (error) { console.error('[vertical-tabs] failed to move tab lock', error); }
       }
-      pushDesktopEvent({ type: 'tab_closed', tabId: removedTabId, windowId: gone?.windowId ?? -1 });
+      pushDesktopEvent({ type: 'tab_closed', tabId: removedTabId, windowId: gone?.windowId ?? fallbackWindowId });
     }
+    if (typeof addedTabId === 'number') recentlyClosedTabIds.delete(addedTabId);
     const p = scheduleSync();
     void p.then(() => {
       pushTabUpsert(addedTabId);
+      if (typeof addedTabId !== 'number') return;
       // replacing 的是活动标签时浏览器不再发 onActivated，须补发激活态，
       // 否则桌面端该窗口激活键空缺（复审 M1）。pushTabUpsert 内部把 upsert 挂在
       // 当前 syncQueue 上，这里紧随其后挂同一队列：then 回调按注册序执行，
@@ -503,6 +566,11 @@ export default defineBackground({
       });
     });
     return p;
+  }
+
+  addListener((browser.tabs as any).onReplaced, async (addedTabId: number, removedTabId: number) => {
+    await ensureReady();
+    return handleTabReplaced(addedTabId, removedTabId, -1);
   });
 
   const tabGroupsEvents = (browser as any).tabGroups;
@@ -737,8 +805,9 @@ export default defineBackground({
 
   /** 同步完成后把该标签的当前镜像作为 tab_upsert 上报（与侧边栏同一份数据）。 */
   function pushTabUpsert(tabId: number | undefined) {
-    if (typeof tabId !== 'number') return;
+    if (typeof tabId !== 'number' || isRecentlyClosed(tabId)) return;
     void syncQueue.then(() => {
+      if (isRecentlyClosed(tabId)) return;
       const t = tabIndex.get(tabId);
       if (t) {
         pushDesktopEvent({
@@ -1013,6 +1082,64 @@ export default defineBackground({
         return { ok: true };
       }
 
+      case 'restore-tab': {
+        const url = typeof msg.url === 'string' ? msg.url.trim() : '';
+        if (!url || url.length > 16_384) return { ok: false, error: 'invalid restore URL' };
+        let protocol = '';
+        try { protocol = new URL(url).protocol; } catch { return { ok: false, error: 'invalid restore URL' }; }
+        const allowedProtocols = new Set([
+          'http:', 'https:', 'file:', 'about:', 'chrome:', 'chrome-search:', 'chrome-extension:',
+          'edge:', 'edge-extension:', 'moz-extension:', 'view-source:', 'devtools:',
+        ]);
+        if (!allowedProtocols.has(protocol)) return { ok: false, error: 'unsupported restore URL scheme' };
+
+        const createProperties: { url: string; active: boolean; windowId?: number; index?: number; pinned?: boolean } = {
+          url,
+          active: true,
+          ...(msg.pinned === true ? { pinned: true } : {}),
+        };
+        const windowId = Number(msg.windowId);
+        if (Number.isInteger(windowId) && windowId >= 0) {
+          try {
+            const tabs = await browser.tabs.query({ windowId });
+            createProperties.windowId = windowId;
+            const index = Number(msg.index);
+            if (Number.isInteger(index) && index >= 0) createProperties.index = Math.min(index, tabs.length);
+          } catch { /* 原窗口已关闭时在当前窗口恢复 */ }
+        }
+        let tab: { id?: number };
+        try {
+          tab = await browser.tabs.create(createProperties);
+        } catch (error) {
+          if (createProperties.windowId === undefined) return { ok: false, error: String(error) };
+          delete createProperties.windowId;
+          delete createProperties.index;
+          try {
+            tab = await browser.tabs.create(createProperties);
+          } catch (fallbackError) {
+            return { ok: false, error: String(fallbackError) };
+          }
+        }
+        if (msg.kept === true) {
+          const restoredTabId = tab.id;
+          if (!keptStateReady || typeof restoredTabId !== 'number' || !Number.isInteger(restoredTabId)) {
+            if (typeof restoredTabId === 'number') await browser.tabs.remove(restoredTabId).catch(() => undefined);
+            return { ok: false, error: 'tab lock state unavailable' };
+          }
+          keptTabIds.add(restoredTabId);
+          try {
+            await persistKeptTabIds();
+          } catch (error) {
+            keptTabIds.delete(restoredTabId);
+            await browser.tabs.remove(restoredTabId).catch(() => undefined);
+            return { ok: false, error: String(error) };
+          }
+          await scheduleSync();
+          pushTabUpsert(restoredTabId);
+        }
+        return { ok: true, tabId: tab.id };
+      }
+
       case 'set-tab-kept': {
         const tabId = Number(msg.tabId);
         if (!Number.isInteger(tabId) || typeof msg.kept !== 'boolean') return { ok: false, error: 'invalid keep request' };
@@ -1109,8 +1236,16 @@ export default defineBackground({
       case 'discard-tab': {
         const discard = (browser.tabs as any).discard;
         if (typeof discard !== 'function') return { ok: false, error: 'discard not supported' };
-        await discard(Number(msg.tabId));
-        return { ok: true };
+        const targetId = Number(msg.tabId);
+        const prev = tabIndex.get(targetId);
+        const result = await discard(targetId);
+        const newId = typeof result?.id === 'number' ? result.id : targetId;
+        if (newId !== targetId) {
+          await handleTabReplaced(newId, targetId, prev?.windowId ?? result?.windowId ?? -1);
+        } else {
+          void scheduleSync();
+        }
+        return { ok: true, tabId: newId, replaced: newId !== targetId };
       }
 
       case 'toggle-star': {

@@ -8,7 +8,7 @@
  *  - 02 骨架：订阅状态广播、窗口 chips 筛选、空状态
  *  - 03 域名分组：跨窗口按 host 合并、组/组内排序、浏览器内部页兜底、折叠/展开
  *  - 04 视图与偏好：方格/列表切换，偏好与折叠状态持久化到独立键 homePrefs
- *  - 05 交互：hover 关闭/固定/静音、右键菜单（冻结/关注/复制链接）、方向键+回车导航
+ *  - 05 交互：hover 关闭/固定/静音、右键菜单（休眠/关注/复制链接）、方向键+回车导航
  *  - 06 Firefox 引导横幅
  */
 import '../../lib/theme.css';
@@ -368,10 +368,10 @@ function showCtxMenu(card: HTMLElement, x: number, y: number) {
   const tab = state.tabs.find((t) => t.id === Number(card.dataset.id));
   if (!tab) return;
   const starred = tab.host ? !!state.stats.byHost[tab.host]?.starred : false;
-  // 冻结：Firefox 无 tabs.discard；已冻结的标签“解冻”= 点击卡片激活，故不重复提供该项
+  // 休眠：Firefox 无 tabs.discard；已休眠的标签恢复 = 点击卡片激活，故不重复提供该项
   const freezeItem =
     !import.meta.env.FIREFOX && !tab.discarded
-      ? `<button class="ctx-item" data-ctx="discard" ${tab.active ? 'disabled' : ''}>冻结（释放内存）</button>`
+      ? `<button class="ctx-item" data-ctx="discard" ${tab.active ? 'disabled' : ''}>休眠（释放内存）</button>`
       : '';
   ctxMenu.innerHTML = `
     ${freezeItem}

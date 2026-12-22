@@ -1,6 +1,6 @@
 [package]
 name = "tab-slimmer"
-version = "0.0.2"
+version = "0.0.3"
 description = "TabSlimmer desktop companion for browser tab archiving"
 authors = ["vertical-tabs"]
 edition = "2021"

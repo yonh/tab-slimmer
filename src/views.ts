@@ -4,7 +4,7 @@ import type { ArchiveLink, AutocloseLogEntry, LiveTab } from './types';
 import { BROWSER_LABEL, BROWSER_KINDS, LIVE_BROWSER_PRODUCTS, LIVE_BROWSER_PRODUCT_LABEL } from './types';
 import { escapeHtml, isHttpUrl } from './escape';
 import { fmtTimeShort, relativeTime } from './format';
-import { rowActionFor, groupLiveTabs, filterLiveGroups, TIME_RANGES, preferredOpenTarget } from './filters';
+import { rowActionFor, groupLiveTabs, filterLiveGroups, freezableLiveTabs, TIME_RANGES, preferredOpenTarget } from './filters';
 import { protectionBadge, countdownState, summarizeOnline } from './protection';
 import { LINK_STATUS_TEXT, LINK_STATUS_TITLE } from './connection';
 import { formatDuration, AUTOCLOSE_PRESETS } from './normalize';
@@ -301,6 +301,18 @@ export function renderLiveList(s: AppState): string {
     const sourceGroup = groupsBySession.get(g.sessionId)!;
     const excludedWindows = new Set(s.liveWindowExclusions[g.sessionId] ?? []);
     const collapsed = s.collapsedLiveBrowsers.includes(g.sessionId);
+    const freezeProg = s.freezingProgress[g.sessionId];
+    const freezing = freezeProg !== undefined;
+    const freezable = freezableLiveTabs(g.windows);
+    const hasDiscarded = g.windows.some((window) => window.tabs.some((tab) => tab.discarded));
+    const freezeTitle = freezing
+      ? '正在逐个休眠后台网页标签（避免浏览器卡顿）…'
+      : freezable.length > 0
+      ? '休眠 ' + freezable.length + ' 个后台网页标签以释放内存（含播放中；跳过当前、已休眠、固定、已保持和非网页标签）'
+      : hasDiscarded
+      ? '可休眠的后台网页标签已全部休眠'
+      : '没有可休眠的后台网页标签';
+    const freezeLabel = freezing ? '休眠中 ' + freezeProg.done + '/' + freezeProg.total : freezable.length > 0 ? '一键休眠 ' + freezable.length : hasDiscarded ? '已全部休眠' : '一键休眠';
     const browserName = browserLabel(g.browser);
     html += '<div class="group-head browser-head" data-key="browser:' + esc(g.sessionId) + '">' +
       '<button type="button" class="browser-group-toggle" data-act="toggle-live-browser" data-session="' + esc(g.sessionId) + '" aria-expanded="' + !collapsed + '" aria-label="' + (collapsed ? '展开' : '折叠') + esc(browserName) + '标签" title="' + (collapsed ? '展开' : '折叠') + esc(browserName) + '标签">' +
@@ -311,7 +323,10 @@ export function renderLiveList(s: AppState): string {
         const active = !excludedWindows.has(window.windowId);
         return '<button type="button" role="tab" class="' + (active ? 'active' : '') + '" aria-selected="' + active + '" data-act="filter-live-window" data-session="' + esc(g.sessionId) + '" data-window-id="' + window.windowId + '" title="窗口 ' + window.windowId + '，' + window.tabs.length + ' 个标签">窗口 ' + window.windowId + '</button>';
       }).join('') +
-      '</nav></div>';
+      '</nav>' +
+      '<div class="browser-head-actions">' +
+      '<button type="button" class="btn small freeze-browser-btn" data-act="freeze-live-browser" data-session="' + esc(g.sessionId) + '" aria-label="一键休眠' + esc(browserName) + '后台标签" title="' + esc(freezeTitle) + '"' + (!s.tauri || freezing || freezable.length === 0 ? ' disabled' : '') + '>' +
+      renderIcon('moon', 12) + '<span>' + esc(freezeLabel) + '</span></button></div></div>';
     if (!collapsed) {
       for (const w of g.windows) {
         const windowKey = g.sessionId + ':' + w.windowId;
@@ -337,7 +352,7 @@ export function renderLiveTabRow(
   let statusBadge = '';
   if (tab.kept) {
     statusBadge = '<span class="badge accent" title="此标签已锁定保持，不会自动关闭">' + renderIcon('lock', 11) + ' 已保持</span>';
-  } else if (tab.active) {
+  } else if (tab.active || tab.discarded) {
     statusBadge = '';
   } else if (tab.protection === 'none') {
     const st = countdownState(tab, {
@@ -346,26 +361,60 @@ export function renderLiveTabRow(
       grace_remaining_secs: conn.grace_remaining_secs,
       enabled: s.ac.enabled,
     }, s.ac.after_seconds, nowSec);
-    statusBadge = st.kind === 'countdown'
-      ? '<span class="badge countdown" title="' + esc(st.text) + '">' + renderIcon('clock', 11) + ' ' + esc(st.text) + '</span>'
-      : '<span class="badge" title="说明当前为什么不会自动归档">' + esc(st.text) + '</span>';
+    if (st.kind === 'grace') {
+      statusBadge = '';
+    } else if (st.kind === 'countdown') {
+      statusBadge = '<span class="badge countdown" title="' + esc(st.text) + '">' + renderIcon('clock', 11) + ' ' + esc(st.text) + '</span>';
+    } else {
+      statusBadge = '<span class="badge" title="说明当前为什么不会自动归档">' + esc(st.text) + '</span>';
+    }
   } else {
     statusBadge = '<span class="badge ' + b.tone + '" title="' + esc(b.title) + '">' + esc(b.label) + '</span>';
   }
-  let html = '<div class="row-item tab-item' + (tab.active ? ' current' : '') + '" data-key="tab:' + esc(sessionId) + ':' + esc(tab.id) + '">';
-  html += '<button type="button" class="btn small square-action keep-btn' + (tab.kept ? ' kept' : '') + '" data-act="toggle-keep-tab" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" aria-label="' + (tab.kept ? '取消保持此标签' : '保持此标签') + '" aria-pressed="' + tab.kept + '" title="' + (tab.kept ? '已保持，点击取消' : '保持此标签，不自动关闭') + '">' + renderIcon(tab.kept ? 'lock' : 'lockOpen', 13) + '</button>';
+  const tabKey = sessionId + ':' + tab.id;
+  const closing = s.closingTabs[tabKey];
+  const closingPhase = closing?.phase ?? null;
+  let html = '<div class="row-item tab-item' +
+    (tab.active ? ' current' : '') +
+    (tab.discarded ? ' discarded' : '') +
+    (closing ? ' closing' : '') +
+    (closingPhase === 'closing' ? ' closing-pending' : '') +
+    (closingPhase === 'exiting' ? ' closing-exit' : '') +
+    '" data-key="tab:' + esc(tabKey) + '">';
+  html += '<button type="button" class="btn small square-action keep-btn' + (tab.kept ? ' kept' : '') + '" data-act="toggle-keep-tab" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" aria-label="' + (tab.kept ? '取消保持此标签' : '保持此标签') + '" aria-pressed="' + tab.kept + '" title="' + (tab.kept ? '已保持，点击取消' : '保持此标签，不自动关闭') + '"' + (closingPhase === 'closing' || closingPhase === 'exiting' ? ' disabled' : '') + '>' + renderIcon(tab.kept ? 'lock' : 'lockOpen', 13) + '</button>';
   html += '<div class="row-main"><div class="row-title ellipsis" title="' + esc(title) + '">' +
     (tab.pinned ? '<span class="pinned-mark" title="固定标签">' + renderIcon('pin', 11) + '</span>' : '') +
     (tab.active ? '<span class="badge ok" style="margin-right:4px">当前</span>' : '') +
     esc(title) + '</div>';
-  html += '<div class="row-sub">' + statusBadge +
-    '<span class="ellipsis" style="max-width:36%" title="' + esc(tab.host) + '">' + renderIcon('globe', 11) + ' ' + esc(tab.host || '—') + '</span>';
+  const hostLabel = tab.host || '—';
+  const fullUrl = tab.url || tab.host || '—';
+  html += '<div class="row-sub">' + statusBadge;
   if (tab.audible && !tab.muted) html += '<span class="badge audible">' + renderIcon('audible', 11) + ' 播放中</span>';
-  if (tab.discarded) html += '<span class="badge">已休眠</span>';
+  if (tab.discarded) html += '<span class="badge freeze" title="此标签已休眠以释放内存，点击切换时自动重载">' + renderIcon('moon', 11) + ' 已休眠</span>';
+  html += '<button type="button" class="host-copy ellipsis" data-act="copy-tab-url" data-url="' + esc(tab.url) + '" data-preview="' + esc(fullUrl) + '" aria-label="点击复制完整链接">' +
+    renderIcon('globe', 11) + ' ' + esc(hostLabel) + '</button>';
   html += '</div></div>';
+  const closeActionHtml = !closing
+    ? '<button type="button" class="btn small square-action close-tab-btn" data-act="close-tab" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" aria-label="关闭此标签页" title="关闭此标签页">' + renderIcon('close', 13) + '</button>'
+    : closingPhase === 'countdown'
+      ? '<button type="button" class="btn small close-cancel-btn" data-act="cancel-close-tab" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" aria-label="取消关闭此标签" title="取消关闭此标签">撤销</button>'
+      : '<button type="button" class="btn small close-cancel-btn" data-act="cancel-close-tab" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" aria-label="正在关闭此标签" disabled>关闭中</button>';
   html += '<div class="row-action tab-actions">' +
-    '<button type="button" class="btn small square-action close-tab-btn" data-act="close-tab" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" aria-label="关闭此标签页" title="关闭此标签页">' + renderIcon('close', 13) + '</button>' +
-    '<button type="button" class="btn small" data-act="locate" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" title="切换到此标签并聚焦浏览器窗口">' + renderIcon('locate', 12) + '切换</button></div>';
+    closeActionHtml +
+    '<button type="button" class="btn small" data-act="locate" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" title="切换到此标签并聚焦浏览器窗口"' + (closingPhase === 'exiting' ? ' disabled' : '') + '>' + renderIcon('locate', 12) + '切换</button></div>';
+  if (closing) {
+    const progressClass = closingPhase === 'closing'
+      ? 'tab-delete-progress pending'
+      : closingPhase === 'exiting'
+        ? 'tab-delete-progress done'
+        : 'tab-delete-progress';
+    const durationStyle = closingPhase === 'countdown'
+      ? ' style="animation-duration:' + closing.durationMs + 'ms"'
+      : '';
+    html += '<span class="tab-delete-track" data-key="del-track:' + esc(tabKey) + '" aria-hidden="true">' +
+      '<span class="' + progressClass + '" data-key="del-bar:' + esc(tabKey) + '" data-close-key="' + esc(tabKey) + '" data-phase="' + esc(closing.phase) + '"' + durationStyle + '></span>' +
+      '</span>';
+  }
   return html + '</div>';
 }
 
@@ -398,6 +447,10 @@ export function renderSettingsModal(s: AppState): string {
     '<div class="row"><button type="button" class="btn-primary small" data-act="save-excluded">' + renderIcon('check', 12) + '保存排除列表</button>' +
     '<span data-msg="excluded"></span></div></div>';
 
+  // 关闭标签方式
+  html += '<div class="field"><label>关闭标签方式</label>' +
+    '<div data-block="close-mode">' + renderCloseModeBlock(s) + '</div></div>';
+
   // 自启动
   html += '<div class="field"><label>开机自启动</label><div class="row">';
   if (auto.phase === 'loading') {
@@ -423,6 +476,20 @@ export function renderSettingsModal(s: AppState): string {
   html += '</div></div>';
   void info;
   return html;
+}
+
+export function renderCloseModeBlock(s: AppState): string {
+  const animated = s.tabCloseMode === 'animated';
+  const hintText = animated
+    ? '3 秒进度条，行内可撤销，不弹右下角提醒'
+    : '立即关闭，右下角 8 秒内可撤销恢复';
+  return '<div class="row">' +
+    '<div class="seg" role="group" aria-label="关闭标签方式">' +
+    '<button type="button" data-act="set-close-mode" data-mode="animated" class="' + (animated ? 'active' : '') + '" aria-pressed="' + animated + '">动画倒计时</button>' +
+    '<button type="button" data-act="set-close-mode" data-mode="instant" class="' + (!animated ? 'active' : '') + '" aria-pressed="' + !animated + '">直接关闭</button>' +
+    '</div>' +
+    '<span class="hint">' + esc(hintText) + '</span>' +
+    '</div>';
 }
 
 export function renderInfoBlock(s: AppState): string {

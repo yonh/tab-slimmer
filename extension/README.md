@@ -2,7 +2,7 @@
 
 类 SupaSidebar 的浏览器扩展：竖直侧边栏展示当前所有标签页，**动态捕获**标签
 创建/切换/关闭等事件，**统计高频访问**（激活次数 + 前台活跃时长 + 新鲜度衰减），
-支持关注（⭐）、固定（📌）、冻结（❄）与一键快速切换。
+支持关注（⭐）、固定（📌）、休眠（🌙）与一键快速切换。
 
 本目录是 **WXT 多浏览器工程**：一份源码，可编译 Chrome / Edge / Firefox 三个目标。
 旧版 Chrome-only 手工结构不再作为活动代码维护。
@@ -80,10 +80,10 @@ npm run e2e   # 自动 build:chrome + 真实 Chromium 里加载扩展跑断言�
 | 🔍 实时标签列表 | 监听 `tabs.on*` / `windows.on*` / `tabGroups.on*` 事件，任意窗口的标签增删改即时反映 |
 | 🔥 高频访问 | 按站点统计激活次数与前台活跃时长（30s 心跳分段计时），frecency 热度分排序 Top N |
 | ⭐ 关注 | 对标签“关注”后按 URL 持久化，关闭后仍可一键重开 |
-| 📌 固定 / ❄ 冻结 | 一键 pin 标签；Chromium 下 `tabs.discard()` 冻结释放内存（Firefox 无此 API，按钮自动隐藏） |
+| 📌 固定 / 🌙 休眠 | 一键 pin 标签；Chromium 下 `tabs.discard()` 休眠释放内存（Firefox 无此 API，按钮自动隐藏） |
 | ⌨️ 键盘导航 | `Ctrl/Cmd+K` 搜索；`↑/↓` 选择；`Enter` 切换；`Ctrl/Cmd+W` 关闭；`Esc` 退出搜索 |
 | 🪟 多窗口 + 分组 | 按窗口分栏展示；Chromium `tabGroups` 分组树可折叠（色点标识） |
-| 🏠 快捷访问页 | 覆盖浏览器新标签页：全窗口标签按域名分组，方格/列表快速访问；hover 操作、右键菜单（冻结/关注/复制链接）、方向键+回车导航 |
+| 🏠 快捷访问页 | 覆盖浏览器新标签页：全窗口标签按域名分组，方格/列表快速访问；hover 操作、右键菜单（休眠/关注/复制链接）、方向键+回车导航 |
 | 📊 统计面板 | 侧边栏内查看 Top 10 时长/次数排行条 |
 | ⚙ 设置 | 热度权重（时长/次数/新鲜度）、TopN、排除站点、导出统计 JSON、清空 |
 
@@ -125,7 +125,7 @@ vertical-tabs-wxt/
 | 后台 | MV3 Service Worker | WXT 自动生成 MV2 事件页面 |
 | favicon | `/_favicon/`（`favicon` 权限） | 直接使用 `tab.favIconUrl`，失败显示占位图 |
 | tabGroups | `tabGroups` 权限，支持分组树 | 能力检测；不支持的版本按未分组渲染 |
-| 冻结 ❄ | `tabs.discard()` | 无此 API，操作按钮隐藏 |
+| 休眠 🌙 | `tabs.discard()` | 无此 API，操作按钮隐藏 |
 | 快捷键 | `Alt+S`（`_execute_action`） | 命令可安装后在 `about:addons` 手动分配 |
 
 ## 核心机制速览
