@@ -539,7 +539,17 @@ async function checkForUpdate(announce: boolean): Promise<void> {
   } catch (e) {
     pendingUpdate = null;
     store.update({ update: { phase: 'idle', version: null } });
-    if (announce) toast('检查更新失败：' + errText(e), true);
+    if (announce) {
+      const message = errText(e);
+      const platformMissing = message.includes('None of the fallback platforms')
+        && message.includes('were found in the response');
+      toast(
+        platformMissing
+          ? '当前平台没有可用更新包，暂无法确认是否有新版本。'
+          : '检查更新失败：' + message,
+        !platformMissing,
+      );
+    }
   } finally {
     updateCheckInFlight = false;
     scheduleRender();
