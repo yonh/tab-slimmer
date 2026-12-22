@@ -99,7 +99,7 @@ jobs:
           (cd extension/.output/edge-mv3 && zip -qr "$GITHUB_WORKSPACE/release-assets/vertical-tabs-edge-${version}.zip" .)
           (cd extension/.output/firefox-mv2 && zip -qr "$GITHUB_WORKSPACE/release-assets/vertical-tabs-firefox-${version}.zip" .)
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
