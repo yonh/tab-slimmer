@@ -18,6 +18,7 @@ import { isHttpUrl } from './escape';
 import { BROWSERS, EXT_RELEASE_URL, resolveBuildDir, type BrowserEntry } from './browser-registry';
 import { renderIcon } from './icons';
 import * as V from './views';
+import morphdom from 'morphdom';
 import type { Update } from '@tauri-apps/plugin-updater';
 
 const tauri = isTauri();
@@ -51,65 +52,83 @@ function toast(msg: string, isErr = false): void {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
-// 节流 requestAnimationFrame 渲染（高频 live_state 事件下维持流畅并保留输入焦点）
+// 节流 requestAnimationFrame 渲染（高频 live_state 事件下维持流畅）
 let rafId: number | null = null;
 function scheduleRender(): void {
   if (rafId !== null) return;
   rafId = requestAnimationFrame(() => { rafId = null; render(); });
 }
 
-function getActiveInputSelector(): string | null {
-  const el = document.activeElement;
-  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) return null;
-  if (!app.contains(el)) return null;
-  if (el.dataset.input) return '[data-input="' + el.dataset.input + '"]';
-  if (el.dataset.textarea) return '[data-textarea="' + el.dataset.textarea + '"]';
-  return null;
+/**
+ * 将新 HTML 的差异合并到现有 DOM，保留滚动容器、行节点和当前输入焦点。
+ * data-key 用于内容重排时复用同一行，避免列表整体销毁重建。
+ */
+function patchHtml(el: HTMLElement, html: string): void {
+  if (el.innerHTML === html) return;
+
+  const next = el.cloneNode(false) as HTMLElement;
+  next.innerHTML = html;
+
+  const active = document.activeElement;
+  const activeText = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
+    ? active
+    : null;
+  const activeValue = activeText && el.contains(activeText) ? activeText.value : null;
+  let selection: { start: number; end: number; direction: 'forward' | 'backward' | 'none' | null } | null = null;
+  if (activeText && activeValue !== null) {
+    try {
+      const start = activeText.selectionStart;
+      const end = activeText.selectionEnd;
+      if (start !== null && end !== null) selection = { start, end, direction: activeText.selectionDirection };
+    } catch { /* number inputs do not expose selection ranges */ }
+  }
+
+  morphdom(el, next, {
+    getNodeKey: (node) => node instanceof Element ? node.id || node.getAttribute('data-key') || undefined : undefined,
+  });
+
+  if (activeText && activeValue !== null && activeText.isConnected && el.contains(activeText)) {
+    if (document.activeElement !== activeText) activeText.focus({ preventScroll: true });
+    if (activeText.value !== activeValue) activeText.value = activeValue;
+    if (selection) {
+      try { activeText.setSelectionRange(selection.start, selection.end, selection.direction ?? undefined); }
+      catch { /* number inputs do not expose selection ranges */ }
+    }
+  }
 }
 
 function render(): void {
   const s = store.get();
-  const sel = getActiveInputSelector();
-  const selStart = sel && document.activeElement instanceof HTMLInputElement ? document.activeElement.selectionStart : null;
-  const active = document.activeElement as HTMLElement | null;
-
   setRegion('topbar', V.renderTopbar(s));
   setRegion('controlbar', V.renderControlbar(s));
   setRegion('tabs', V.renderTabsBar(s));
 
   const content = app.querySelector<HTMLElement>('[data-region="content"]')!;
+  let html: string;
   if (!s.tauri) {
-    content.innerHTML = V.renderNonTauri();
+    html = V.renderNonTauri();
   } else if (s.tab === 'archive') {
-    content.innerHTML = V.renderArchiveToolbar(s) + V.renderArchiveList(s);
+    html = V.renderArchiveToolbar(s) + V.renderArchiveList(s);
   } else if (s.tab === 'log') {
-    content.innerHTML = V.renderLogList(s);
+    html = V.renderLogList(s);
   } else {
-    content.innerHTML = V.renderLiveList(s);
+    html = V.renderLiveList(s);
   }
+  patchHtml(content, html);
 
   renderModal();
-  if (sel) {
-    const el = app.querySelector<HTMLInputElement>(sel);
-    if (el) {
-      el.focus();
-      if (selStart !== null) { try { el.setSelectionRange(selStart, selStart); } catch { /* number input may throw */ } }
-    }
-  } else if (active && !document.activeElement?.closest('.modal')) {
-    // 保持焦点不跳到 body
-  }
 }
 
 function setRegion(name: string, html: string): void {
   const el = app.querySelector<HTMLElement>('[data-region="' + name + '"]');
-  if (el && el.innerHTML !== html) el.innerHTML = html;
+  if (el) patchHtml(el, html);
 }
 
 function renderModal(): void {
   const s = store.get();
   let host = document.getElementById('modal-root');
   if (!modal || !s.tauri) {
-    if (host) host.innerHTML = '';
+    if (host) patchHtml(host, '');
     return;
   }
   if (!host) {
@@ -123,13 +142,13 @@ function renderModal(): void {
       const infoBlock = existing.querySelector<HTMLElement>('[data-block="info"]');
       if (infoBlock) {
         const nextInfo = V.renderInfoBlock(s);
-        if (infoBlock.innerHTML !== nextInfo) infoBlock.innerHTML = nextInfo;
+        patchHtml(infoBlock, nextInfo);
       }
       renderModalMessages();
       return;
     }
   }
-  host.innerHTML = modal === 'settings' ? V.renderSettingsModal(s) : renderGuideModal(s);
+  patchHtml(host, modal === 'settings' ? V.renderSettingsModal(s) : renderGuideModal(s));
   if (modal === 'settings') renderModalMessages();
 }
 
@@ -145,7 +164,7 @@ function forceRenderModal(): void {
     host.id = 'modal-root';
     document.body.appendChild(host);
   }
-  host.innerHTML = modal === 'settings' ? V.renderSettingsModal(s) : renderGuideModal(s);
+  patchHtml(host, modal === 'settings' ? V.renderSettingsModal(s) : renderGuideModal(s));
   if (modal === 'settings') renderModalMessages();
 }
 

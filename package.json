@@ -2,7 +2,7 @@
   "name": "tab-slimmer",
   "description": "TabSlimmer — 精简标签桌面端（浏览存档 + 安全精简模式）",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.0.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,7 +15,8 @@
     "@tauri-apps/api": "^2.4.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
-    "lucide": "^1.33.0"
+    "lucide": "^1.33.0",
+    "morphdom": "^2.7.8"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",

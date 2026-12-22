@@ -285,10 +285,10 @@ export function renderLiveList(s: AppState): string {
     html += '<div class="empty"><strong>' + renderIcon('error', 15) + '精简设置读取失败</strong>无法计算倒计时：' + esc(s.acError) + '</div>';
   }
   for (const g of groups) {
-    html += '<div class="group-head">' + renderIcon('browser', 12) + esc(browserLabel(g.browser)) +
+    html += '<div class="group-head" data-key="browser:' + esc(g.sessionId) + '">' + renderIcon('browser', 12) + esc(browserLabel(g.browser)) +
       ' <span class="win">· ' + g.windows.length + ' 个窗口 · ' + g.payload.tabs.length + ' 个标签</span></div>';
     for (const w of g.windows) {
-      html += '<div class="group-head" style="top:0"><span class="win">窗口 ' + esc(w.windowId) + '</span></div>';
+      html += '<div class="group-head" data-key="window:' + esc(g.sessionId) + ':' + esc(w.windowId) + '" style="top:0"><span class="win">窗口 ' + esc(w.windowId) + '</span></div>';
       for (const tab of w.tabs) html += renderLiveTabRow(g.sessionId, g.payload, tab, s, nowSec);
     }
   }
@@ -319,7 +319,7 @@ export function renderLiveTabRow(
   } else {
     statusBadge = '<span class="badge ' + b.tone + '" title="' + esc(b.title) + '">' + esc(b.label) + '</span>';
   }
-  let html = '<div class="row-item tab-item' + (tab.active ? ' current' : '') + '">';
+  let html = '<div class="row-item tab-item' + (tab.active ? ' current' : '') + '" data-key="tab:' + esc(sessionId) + ':' + esc(tab.id) + '">';
   html += '<div class="row-main"><div class="row-title ellipsis" title="' + esc(title) + '">' +
     (tab.pinned ? '<span class="pinned-mark" title="固定标签">' + renderIcon('pin', 11) + '</span>' : '') +
     (tab.active ? '<span class="badge ok" style="margin-right:4px">当前</span>' : '') +
