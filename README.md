@@ -26,3 +26,12 @@ To load a local extension build from a sibling checkout, set `VT_EXT_REPO` to th
 Push a `v*` tag matching `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` versions. GitHub Actions builds macOS Apple Silicon and Intel, Windows, and Linux installers, signs updater bundles, and publishes `latest.json` with the Release. The repository secret `TAURI_SIGNING_PRIVATE_KEY` must contain the private key paired with the public key in `tauri.conf.json`.
 
 The signing key is required for every future desktop update. Keep a secure backup of the private key outside GitHub; losing it prevents updates from being signed for existing installations.
+
+### 顶部标签自动化
+
+- **关闭自动化**：同时关闭两条规则，不关闭标签，也不清除授权或时长。
+- **自动休眠**：浏览器卸载已闲置的后台网页，保留标签。再次点开时浏览器会重载页面。
+- **自动归档**：确认网页已经在浏览存档中，再关闭标签。可以从存档重新打开。
+- 两项独立启停、分别设置闲置时间，共用浏览器授权、站点白名单和暂停。两项同时开时，把休眠设得更早即可先休眠再归档；若归档先到期（或同一轮已经同时到期），直接归档。
+- 自动休眠需要与桌面端配套的新扩展和浏览器的 `tabs.discard` 支持；旧扩展不会将休眠命令退化为关闭。自动操作会跳过活动、固定、已保持、正在外放、白名单、隐私排除等受保护标签。
+- 首次启动新版本会升级存档库并留下迁移前备份。如需回退到旧版，用旧版可读的迁移前备份，不要覆盖更新后的数据库。

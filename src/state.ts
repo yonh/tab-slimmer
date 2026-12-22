@@ -5,6 +5,7 @@ import type {
 } from './types';
 import type { LinkStatus } from './connection';
 import type { ArchiveFilterState } from './filters';
+import { DEFAULT_AUTOCLOSE } from './normalize';
 
 export type TabName = 'archive' | 'log' | 'live';
 export type TabCloseMode = 'animated' | 'instant';
@@ -88,7 +89,7 @@ export function createInitialState(tauri: boolean): AppState {
     appInfo: null,
     appInfoError: null,
     autostart: { phase: 'loading', status: null, reason: '' },
-    ac: { enabled: false, after_seconds: 300, paused_until: 0, whitelist: [], allowed_browsers: [] },
+    ac: { ...DEFAULT_AUTOCLOSE },
     acLoadState: 'loading',
     acError: '',
     acSaving: false,

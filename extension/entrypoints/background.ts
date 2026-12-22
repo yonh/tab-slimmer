@@ -1,3 +1,4 @@
+import { idleTabProtection } from '../lib/idle-tabs';
 /**
  * background.ts — 浏览器后台（Chrome MV3 Service Worker / Firefox 事件页面）
  *
@@ -1016,7 +1017,7 @@ export default defineBackground({
     // 失败回执，绝不产生未捕获 Promise 拒绝
     let res: any;
     try {
-      res = await handleMessage(msg.command ?? {});
+      res = await handleMessage(msg.command ?? {}, true);
     } catch (e) {
       res = { ok: false, error: String(e) };
     }
@@ -1057,7 +1058,22 @@ export default defineBackground({
   // 连接语义死后不得再关任何标签（codex 中 #1）
   let autocloseGeneration = 0;
 
-  async function handleMessage(msg: any): Promise<any> {
+  async function discardTab(targetId: number): Promise<unknown> {
+    if (typeof browser.tabs.discard !== 'function') return { ok: false, error: 'discard not supported' };
+    const prev = tabIndex.get(targetId);
+    const result = await browser.tabs.discard(targetId);
+    const newId = typeof result?.id === 'number' ? result.id : targetId;
+    if (newId !== targetId) {
+      await handleTabReplaced(newId, targetId, prev?.windowId ?? result?.windowId ?? -1);
+    } else {
+      void scheduleSync();
+    }
+    const actual = await browser.tabs.get(newId).catch(() => null);
+    if (!actual?.discarded) return { ok: false, error: 'browser did not discard tab' };
+    return { ok: true, tabId: newId, replaced: newId !== targetId };
+  }
+
+  async function handleMessage(msg: any, fromDesktop = false): Promise<any> {
     // 代次必须在任何 await 之前同步捕获：水合挂起期间断线/NACK 递增代次后，
     // 恢复执行时捕获到的会是新代次，守卫全数失效（agy round5 #3a）
     const msgGen = autocloseGeneration;
@@ -1161,7 +1177,11 @@ export default defineBackground({
         return { ok: true, kept: msg.kept };
       }
 
+      case 'autosleep-discard-tab':
       case 'autoclose-close-tab': {
+        if (!fromDesktop) return { ok: false, error: 'desktop command required' };
+        const sleep = msg.type === 'autosleep-discard-tab';
+        if (sleep && typeof browser.tabs.discard !== 'function') return { ok: false, error: 'discard not supported' };
         const tabId = Number(msg.tabId);
         // 自动关闭命令的最后一道防线：执行瞬间以浏览器真相复核，宁可放过不可错关。
         // 复核+关闭经串行队列执行——并发 close 会在 tabs.query 等待期间相互穿过
@@ -1181,33 +1201,19 @@ export default defineBackground({
           if (!keptStateReady) return { ok: false, error: 'tab lock state unavailable' };
           const t = await browser.tabs.get(tabId).catch(() => null);
           if (!t) return { ok: false, error: 'tab not found' };
-          if (keptTabIds.has(tabId)) return { ok: false, error: 'kept tab protected' };
-          if (t.active) return { ok: false, error: 'active tab protected' };
-          if (t.pinned) return { ok: false, error: 'pinned tab protected' };
-          if (t.audible && !(t as any).mutedInfo?.muted) return { ok: false, error: 'audible tab protected' };
-          // windowId 缺失/非法时 tabs.query 会退化为全窗口查询或抛错——直接拒关
           if (typeof t.windowId !== 'number' || t.windowId < 0) return { ok: false, error: 'invalid windowId' };
-          // URL 绑定 fail-closed：expectUrl 缺失（协议异常）即拒关；
-          // 桌面端按投影 URL A 裁决，执行瞬间标签已导航到 B（事件仍在途）
-          // 时 B 可能从未留痕——拒关，upsert 落库后下周期重新裁决（codex #2）
-          if (!expectUrl) return { ok: false, error: 'expectUrl missing' };
-          if (t.url !== expectUrl) return { ok: false, error: 'url drifted' };
-          // 预提交导航漏检（agy round4 #2）：loading 中 t.url 仍是旧地址，
-          // expectUrl 会匹配——但关闭会杀掉正在装载且从未留痕的目标页；
-          // lastAccessed 不因后台导航更新，宽限期挡不住这条路径
-          if ((t as any).pendingUrl) return { ok: false, error: 'navigation pending' };
-          if (t.status === 'loading') return { ok: false, error: 'tab loading' };
-          // 事件在途窗口期内的快速切换兜底：lastAccessed 刚刚更新过即拒关
-          // （桌面端事件批 100ms + socket 调度延迟内用户摸过的标签不容错杀）
-          if (graceMs > 0) {
-            if (!t.lastAccessed) return { ok: false, error: 'lastAccessed unknown' };
-            if (Date.now() - t.lastAccessed < graceMs) return { ok: false, error: 'recently accessed' };
-          }
           const siblings = await browser.tabs.query({ windowId: t.windowId });
           if (siblings.length <= 1) return { ok: false, error: 'last tab in window protected' };
+          // Inspect the most recent browser observation, immediately before mutating.
+          const current = siblings.find((tab) => tab.id === tabId);
+          if (!current) return { ok: false, error: 'tab moved or closed' };
           if (!connAlive()) return { ok: false, error: 'connection generation stale' };
           if (!keptStateReady) return { ok: false, error: 'tab lock state unavailable' };
-          if (keptTabIds.has(tabId)) return { ok: false, error: 'kept tab protected' };
+          const error = idleTabProtection(current, {
+            kept: keptTabIds.has(tabId), expectUrl, sleep, graceMs, now: Date.now(),
+          });
+          if (error) return { ok: false, error };
+          if (sleep) return discardTab(tabId);
           await browser.tabs.remove(tabId);
           return { ok: true };
         });
@@ -1233,20 +1239,8 @@ export default defineBackground({
         return { ok: true };
       }
 
-      case 'discard-tab': {
-        const discard = (browser.tabs as any).discard;
-        if (typeof discard !== 'function') return { ok: false, error: 'discard not supported' };
-        const targetId = Number(msg.tabId);
-        const prev = tabIndex.get(targetId);
-        const result = await discard(targetId);
-        const newId = typeof result?.id === 'number' ? result.id : targetId;
-        if (newId !== targetId) {
-          await handleTabReplaced(newId, targetId, prev?.windowId ?? result?.windowId ?? -1);
-        } else {
-          void scheduleSync();
-        }
-        return { ok: true, tabId: newId, replaced: newId !== targetId };
-      }
+      case 'discard-tab':
+        return discardTab(Number(msg.tabId));
 
       case 'toggle-star': {
         const host = String(msg.host || '');

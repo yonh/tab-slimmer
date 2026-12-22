@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialState } from './state';
-import { renderArchiveList, renderCloseModeBlock, renderLiveTabRow, renderLogList, renderTabsBar } from './views';
+import { renderArchiveList, renderControlbar, renderCloseModeBlock, renderLiveTabRow, renderLogList, renderTabsBar } from './views';
 import type { LiveTab } from './types';
 
 function makeTab(overrides: Partial<LiveTab> = {}): LiveTab {
@@ -175,5 +175,27 @@ describe('pagination totals and tab badges', () => {
     const logHtml = renderLogList(state);
     expect(logHtml).toContain('已显示 1 / 共 337 条');
     expect(logHtml).toContain('data-act="load-more-log"');
+  });
+});
+
+describe('top automation modes', () => {
+  const ready = () => ({ ...createInitialState(true), acLoadState: 'ready' as const });
+  it('offers independent accessible switches and one off control', () => {
+    const s = ready();
+    s.ac = { ...s.ac, enabled: true, sleep_enabled: true, after_seconds: 300, sleep_after_seconds: 60, allowed_browsers: ['firefox'] };
+    const html = renderControlbar(s);
+    expect(html).toContain('aria-label="关闭全部自动化"');
+    expect(html).toContain('data-act="toggle-sleep" checked');
+    expect(html).toContain('data-act="toggle-archive" checked');
+    expect(html).toContain('aria-label="自动休眠闲置时长"');
+    expect(html).toContain('aria-label="自动归档闲置时长"');
+    expect(html).not.toContain('归档先到期时');
+    expect(renderControlbar({ ...s, ac: { ...s.ac, sleep_after_seconds: 300 } })).toContain('归档先到期时');
+  });
+
+  it('does not offer enabling either mode without browser consent', () => {
+    const html = renderControlbar(ready());
+    expect(html).toContain('data-act="toggle-sleep" disabled');
+    expect(html).toContain('data-act="toggle-archive" disabled');
   });
 });

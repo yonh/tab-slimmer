@@ -73,6 +73,8 @@ pub struct CloseFacts {
     pub title: String,
     pub host: String,
     pub link_id: Option<i64>,
+    pub discarded: bool,
+    pub last_use: Option<i64>,
 }
 #[derive(Debug, Clone)]
 pub struct LiveTab {
@@ -243,6 +245,8 @@ impl ConnProjector {
             title: t.title.clone(),
             host: t.host.clone(),
             link_id: t.link_id,
+            discarded: t.display.discarded,
+            last_use: self.last_use.get(&id).copied(),
         })
     }
 
@@ -276,7 +280,8 @@ impl ConnProjector {
             {
                 continue;
             }
-            if tab.display.kept || tab.display.pinned || (tab.display.audible && !tab.display.muted) {
+            if tab.display.kept || tab.display.pinned || (tab.display.audible && !tab.display.muted)
+            {
                 continue;
             }
             if tab.link_id.is_none()

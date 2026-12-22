@@ -9,6 +9,8 @@ pub const SUPPORTED_BROWSER_IDS: [&str; 3] = ["chrome", "edge", "firefox"];
 pub struct AutocloseSettings {
     pub enabled: bool,
     pub after_seconds: i64,
+    pub sleep_enabled: bool,
+    pub sleep_after_seconds: i64,
     #[serde(default)]
     pub paused_until: i64,
     #[serde(default)]
@@ -21,6 +23,8 @@ impl Default for AutocloseSettings {
         Self {
             enabled: false,
             after_seconds: 300,
+            sleep_enabled: false,
+            sleep_after_seconds: 60,
             paused_until: 0,
             whitelist: vec![],
             allowed_browsers: vec![],
@@ -33,6 +37,8 @@ impl Default for AutocloseSettings {
 pub struct AutocloseSettingsPatch {
     pub enabled: Option<bool>,
     pub after_seconds: Option<i64>,
+    pub sleep_enabled: Option<bool>,
+    pub sleep_after_seconds: Option<i64>,
     pub paused_until: Option<i64>,
     pub whitelist: Option<Vec<String>>,
     pub allowed_browsers: Option<Vec<String>>,
@@ -44,6 +50,12 @@ impl AutocloseSettingsPatch {
         }
         if let Some(v) = self.after_seconds {
             base.after_seconds = v;
+        }
+        if let Some(v) = self.sleep_enabled {
+            base.sleep_enabled = v;
+        }
+        if let Some(v) = self.sleep_after_seconds {
+            base.sleep_after_seconds = v;
         }
         if let Some(v) = self.paused_until {
             base.paused_until = v;
@@ -61,6 +73,7 @@ impl AutocloseSettingsPatch {
 impl AutocloseSettings {
     pub fn normalized(mut self) -> Self {
         self.after_seconds = self.after_seconds.clamp(60, 3600);
+        self.sleep_after_seconds = self.sleep_after_seconds.clamp(60, 3600);
         self.paused_until = self.paused_until.max(0);
         let mut seen = HashSet::new();
         self.whitelist = self
@@ -109,9 +122,9 @@ pub fn host_in_whitelist(host: &str, whitelist: &[String]) -> bool {
 }
 
 fn read_inner(conn: &Connection) -> Result<AutocloseSettings, rusqlite::Error> {
-    let (enabled, after_seconds, paused_until, raw): (i64, i64, i64, String) = conn.query_row(
-        "SELECT enabled, after_seconds, paused_until, allowed_browsers FROM autoclose_settings WHERE id = 1",
-        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    let (enabled, after_seconds, paused_until, raw, sleep_enabled, sleep_after_seconds): (i64, i64, i64, String, i64, i64) = conn.query_row(
+        "SELECT enabled, after_seconds, paused_until, allowed_browsers, sleep_enabled, sleep_after_seconds FROM autoclose_settings WHERE id = 1",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
     )?;
     let allowed_browsers = serde_json::from_str(&raw).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
@@ -122,6 +135,8 @@ fn read_inner(conn: &Connection) -> Result<AutocloseSettings, rusqlite::Error> {
         .collect::<Result<_, _>>()?;
     Ok(AutocloseSettings {
         enabled: enabled != 0,
+        sleep_enabled: sleep_enabled != 0,
+        sleep_after_seconds,
         after_seconds,
         paused_until,
         whitelist,
@@ -134,8 +149,8 @@ pub fn read(conn: &Connection) -> Result<AutocloseSettings, DbError> {
 
 fn write(conn: &Connection, settings: &AutocloseSettings, now: i64) -> Result<(), rusqlite::Error> {
     conn.execute(
-        "UPDATE autoclose_settings SET enabled=?1, after_seconds=?2, paused_until=?3, allowed_browsers=?4, updated_at=?5 WHERE id=1",
-        params![settings.enabled as i64, settings.after_seconds, settings.paused_until, serde_json::to_string(&settings.allowed_browsers).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?, now],
+        "UPDATE autoclose_settings SET enabled=?1, after_seconds=?2, paused_until=?3, allowed_browsers=?4, updated_at=?5, sleep_enabled=?6, sleep_after_seconds=?7 WHERE id=1",
+        params![settings.enabled as i64, settings.after_seconds, settings.paused_until, serde_json::to_string(&settings.allowed_browsers).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?, now, settings.sleep_enabled as i64, settings.sleep_after_seconds],
     )?;
     conn.execute("DELETE FROM autoclose_whitelist", [])?;
     for host in &settings.whitelist {
@@ -219,11 +234,16 @@ pub fn summary_filtered(
         |r| r.get(0),
     )?;
     let total_count: i64 = conn.query_row(
-        &format!("SELECT COUNT(*) FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible}"),
+        &format!(
+            "SELECT COUNT(*) FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible}"
+        ),
         [],
         |r| r.get(0),
     )?;
-    let trimmed_query = query.map(str::trim).filter(|v| !v.is_empty()).map(str::to_lowercase);
+    let trimmed_query = query
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_lowercase);
     let (matched_count, recent) = if let Some(q) = trimmed_query {
         let cond = "(instr(lower(a.title),?1)>0 OR instr(lower(a.url),?1)>0 OR instr(lower(a.host),?1)>0 OR instr(lower(a.browser),?1)>0)";
         let matched_count: i64 = conn.query_row(

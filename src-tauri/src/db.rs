@@ -8,8 +8,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 pub const DB_FILE_NAME: &str = "slimmer.db";
-pub const EMBEDDED_MIGRATIONS: &[(&str, &str)] =
-    &[("1.0.0.sql", include_str!("../migrations/1.0.0.sql"))];
+pub const EMBEDDED_MIGRATIONS: &[(&str, &str)] = &[
+    ("1.0.0.sql", include_str!("../migrations/1.0.0.sql")),
+    ("1.1.0.sql", include_str!("../migrations/1.1.0.sql")),
+];
 
 #[derive(Debug)]
 pub enum DbError {
@@ -270,6 +272,53 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn upgrade_preserves_existing_archive_policy_and_sleep_defaults_to_off() {
+        use crate::autoclose::AutocloseSettingsPatch;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(DB_FILE_NAME);
+        let legacy = LibraryDb::open_with(&path, &EMBEDDED_MIGRATIONS[..1]).unwrap();
+        legacy.with_conn(|conn| conn.execute(
+            "UPDATE autoclose_settings SET enabled=1, after_seconds=600, paused_until=999, allowed_browsers='[\"firefox\"]'",
+            [],
+        )).unwrap().unwrap();
+        drop(legacy);
+        let db = LibraryDb::open(&path).unwrap();
+        let initial = db.autoclose_settings().unwrap();
+        assert!(initial.enabled);
+        assert!(!initial.sleep_enabled);
+        assert_eq!(initial.sleep_after_seconds, 60);
+        assert_eq!(initial.after_seconds, 600);
+        assert_eq!(initial.paused_until, 999);
+        assert_eq!(initial.allowed_browsers, vec!["firefox"]);
+        let both = db
+            .patch_autoclose_settings(
+                AutocloseSettingsPatch {
+                    sleep_enabled: Some(true),
+                    sleep_after_seconds: Some(300),
+                    ..Default::default()
+                },
+                1000,
+            )
+            .unwrap();
+        assert!(both.enabled && both.sleep_enabled);
+        drop(db);
+        let db = LibraryDb::open(&path).unwrap();
+        assert_eq!(db.autoclose_settings().unwrap(), both);
+        let off = db
+            .patch_autoclose_settings(
+                AutocloseSettingsPatch {
+                    enabled: Some(false),
+                    sleep_enabled: Some(false),
+                    ..Default::default()
+                },
+                1001,
+            )
+            .unwrap();
+        assert!(!off.enabled && !off.sleep_enabled);
+        assert_eq!((off.after_seconds, off.sleep_after_seconds), (600, 300));
+    }
+
+    #[test]
     fn version_1_schema_is_minimal_and_defaults_to_closed() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(DB_FILE_NAME);
@@ -336,12 +385,12 @@ mod tests {
             assert_eq!((enabled, allowed.as_str()), (0, "[]"));
             let version: String = conn
                 .query_row(
-                    "SELECT version FROM schema_migrations ORDER BY applied_at DESC LIMIT 1",
+                    "SELECT version FROM schema_migrations ORDER BY rowid DESC LIMIT 1",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(version, "1.0.0");
+            assert_eq!(version, "1.1.0");
             let schema_sql: String = conn
                 .query_row(
                     "SELECT group_concat(sql, ' ') FROM sqlite_master WHERE sql IS NOT NULL",

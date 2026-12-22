@@ -31,6 +31,8 @@ export interface AppInfo {
 export interface AutocloseSettings {
   enabled: boolean;
   after_seconds: number;
+  sleep_enabled: boolean;
+  sleep_after_seconds: number;
   paused_until: number;
   whitelist: string[];
   allowed_browsers: string[];

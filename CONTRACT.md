@@ -53,18 +53,19 @@
 
 ## 4. 精简模式必须保留的全部安全不变量（参考 ADR-0004 & Round 1–5）
 
-1. 默认关闭：`enabled = false`，`allowed_browsers = []`（精确匹配 `chrome`/`edge`/`firefox`）。
-2. 身份 pinning：每连接以首份成功快照确定 `lean_browser`；后续快照/事件若来源不符，`lean_identity_mismatch = true` 永久禁止该连接自动关闭。
-3. 连接宽限期：`connection_ready` 后按单调时钟 `Instant` 等满 `after_seconds` 才恢复扫描。
+1. 默认关闭：`enabled = false`，`sleep_enabled = false`，`allowed_browsers = []`（精确匹配 `chrome`/`edge`/`firefox`）。
+2. 身份 pinning：每连接以首份成功快照确定 `lean_browser`；后续快照/事件若来源不符，`lean_identity_mismatch = true` 永久禁止该连接执行自动化。
+3. 连接宽限期：`connection_ready` 后按单调时钟 `Instant` 分别等满 `after_seconds` 和 `sleep_after_seconds` 才恢复对应规则。
 4. 失步门控：`reload_live` 失败或事件批 NACK 时置 `projector_reload_ok = false` 并请求重发快照，期间停止扫描。
 5. 使用证据只增不减：`active_changed`（含同窗口旧活动标签停用时刻）与快照/upsert `lastAccessAt` 毫秒换算秒取最大值；upsert 仅在空缺时播种 active。
-6. 豁免裁决：活动标签 / 每窗口 `last_use` 最新者（平局三级裁决：last_use 大 → active 优先 → tab_id 小，防整窗关闭） / 固定标签 / 未静音播放标签 / 非 `http(s)` / 无 `link_id` / 在 `excluded_hosts` / 在 `autoclose_whitelist`（精确或子域后缀） / 证据未知或未满 `after_seconds`。
-7. 独立协议命令：只发送 `autoclose-close-tab`（携带 `tabId`, `expectUrl`, `freshGraceSeconds: 15`），**入队前与设置保存共锁复核设置未变且未暂停**。手动 `ext_command` 拒绝 `autoclose-close-tab`。
-8. 扫描节流：每标签冷却 300s，每轮上限 32，跳过滞后周期不补发（防休眠唤醒连发）；`autoclose_cooldown` 超过 512 时清理过期项。
+6. 豁免裁决：活动标签 / 每窗口 `last_use` 最新者（平局三级裁决：last_use 大 → active 优先 → tab_id 小，防整窗关闭） / 固定标签 / 已保持标签 / 未静音播放标签 / 非 `http(s)` / 无 `link_id` / 在 `excluded_hosts` / 在 `autoclose_whitelist`（精确或子域后缀） / 证据未知或未满对应闲置时长。
+7. 独立协议命令：归档发送 `autoclose-close-tab`（`freshGraceSeconds: 15`），休眠发送 `autosleep-discard-tab`（`freshGraceSeconds: sleep_after_seconds`），均携带 `tabId`, `expectUrl`。**入队前与设置保存共锁复核设置未变且未暂停**。扩展串行复核后执行；旧扩展拒绝不认识的自动休眠命令。手动 `ext_command` 拒绝这两种内部命令。
+8. 扫描节流：每标签每动作冷却 300s，每轮上限 32，跳过滞后周期不补发（防休眠唤醒连发）；`autoclose_cooldown` 超过 512 时清理过期项。
 9. 双证据归因（`AutocloseAttribution`）：同时匹配 `command-result ok:true` 与已提交 `tab_closed` 事件（相同 `tab_id`、TTL 过期、容量上限 fail-closed）才写入 `autoclose_log`。
 10. 扫描前实时复核 DB：`autoclose_recoverable_links` 确认 `links` 存在且不在 `excluded_hosts`；`excluded_hosts_set` 更新后同步刷新投影内存态/或扫描时直接查 `excluded_hosts` 确保立即生效。
 11. 隐私边界：实时标签 favicon 不发往任何外部 favicon 服务；前端一律只用有效本地/标签自带非外链或占位图（最安全直接用统一本地占位/单色 SVG）。
-12. `capture_request`（旧扩展一键收纳）：明确返回 `{ type: "capture_result", request_id, ok: false, error: "capture_unsupported" }`（不静默丢弃、不崩溃）。
+12. 自动休眠只调用浏览器的 discard，不移除标签，也不写自动关闭日志。浏览器或扩展不支持时不降级为移除。
+13. `capture_request`（旧扩展一键收纳）：明确返回 `{ type: "capture_result", request_id, ok: false, error: "capture_unsupported" }`（不静默丢弃、不崩溃）。
 
 ---
 
@@ -92,6 +93,8 @@
    interface AutocloseSettings {
      enabled: boolean;
      after_seconds: number;
+     sleep_enabled: boolean;
+     sleep_after_seconds: number;
      paused_until: number;
      whitelist: string[];
      allowed_browsers: string[];
@@ -160,7 +163,7 @@
     ```
 12. `ext_command` — JS: `{ command: Record<string, unknown>, connectionSessionId?: string | null }` → `string`
     - Rust 参数：`command: serde_json::Value, connection_session_id: Option<String>`
-    - 拒绝 `command.type === "autoclose-close-tab"`（自动关闭只能由后端扫描引擎发出）。
+    - 拒绝 `autoclose-close-tab` 和 `autosleep-discard-tab`（只能由后端扫描引擎发出）。
 13. `live_tabs_snapshot` — JS: `{}` → `LiveStatePayload[]`
     （前端启动或设置变动时主动拉取全部在线连接的当前投影快照，避免错过早期事件。）
 14. `autostart_status` — JS: `{}` → `{ supported: boolean; enabled: boolean; reason: string }`
@@ -249,9 +252,9 @@
 
 - 单窗口无侧边栏导轨，沿用 `vertical-tabs-client/src/theme.css` 深浅色自适应令牌风格，紧凑清爽。
 - **顶部常驻栏**：品牌名 + 三态连接状态圆点（点击弹出安装/加载 `vertical-tabs-wxt` 引导弹窗，复用 `browser-registry.ts` 思路）+ 置顶按钮 + 设置齿轮按钮。
-- **顶部精简模式控制条**（常驻）：
-  - 精简模式开关（`allowed_browsers` 为空且当前关闭时禁用）
-  - 闲置阈值预设 `1 / 5 / 10 分钟`（自定义值时回显）
+- **顶部标签自动化控制条**（常驻）：
+  - 「关闭自动化」同时关闭两项规则，不改变授权和时长。
+  - 自动休眠与自动归档各有独立开关和闲置阈值。未授权且关闭时不可开启；两项均到期时优先归档。
   - 浏览器授权复选框 `Chrome / Edge / Firefox`
   - 暂停 30 分钟 / 1 小时 / 恢复按钮
   - 一行状态统计：当前在线 `N` 个标签 · 存档 `K` 条 · 今日自动关闭 `M` 个
