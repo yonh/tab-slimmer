@@ -26,7 +26,7 @@ describe('rangeFromSec', () => {
 describe('buildArchiveQuery', () => {
   it('maps filter into archive_links args', () => {
     const args = buildArchiveQuery({ query: '  github  ', range: '7d', browser: 'edge', autoclosedOnly: true }, NOW);
-    expect(args).toEqual({ from: NOW - 7 * 86400, to: null, query: 'github', host: null, browser: 'edge', autoclosedOnly: true, limit: 200 });
+    expect(args).toEqual({ from: NOW - 7 * 86400, to: null, query: 'github', host: null, browser: 'edge', autoclosedOnly: true, limit: 100, offset: 0 });
   });
   it('blank query → null, all browsers → null', () => {
     const args = buildArchiveQuery({ query: '   ', range: 'all', browser: '', autoclosedOnly: false }, NOW);

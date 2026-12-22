@@ -129,10 +129,12 @@ export function formatRemaining(sec: number): string {
 // ---------------- Tabs 导航 ----------------
 export function renderTabsBar(s: AppState): string {
   const online = summarizeOnline(s.connections).tabs;
+  const archiveTotal = s.archiveStats?.total_links ?? s.archiveLinks.length;
+  const logTotal = s.summary?.total_count ?? s.summary?.recent.length ?? 0;
   const items: { id: AppState['tab']; label: string; icon: string; count: string }[] = [
     { id: 'live', label: '当前标签', icon: 'tabs', count: String(online) },
-    { id: 'archive', label: '浏览存档', icon: 'archive', count: s.archiveLinks.length ? String(s.archiveLinks.length) : '' },
-    { id: 'log', label: '自动关闭日志', icon: 'history', count: '' },
+    { id: 'archive', label: '浏览存档', icon: 'archive', count: archiveTotal > 0 ? String(archiveTotal) : '' },
+    { id: 'log', label: '自动关闭日志', icon: 'history', count: logTotal > 0 ? String(logTotal) : '' },
   ];
   let html = '<nav class="tabs" role="tablist" aria-label="视图">';
   for (const it of items) {
@@ -178,6 +180,15 @@ export function renderArchiveList(s: AppState): string {
   } else {
     const nowSec = Math.floor(Date.now() / 1000);
     for (const link of s.archiveLinks) html += renderArchiveRow(link, s, nowSec);
+    const shown = s.archiveLinks.length;
+    const total = s.archiveMatchedCount ?? s.archiveStats?.total_links ?? shown;
+    const hasMore = shown < total;
+    html += '<div class="list-footer"><span>已显示 ' + shown + ' / 共 ' + total + ' 条</span>' +
+      (hasMore
+        ? '<button type="button" class="btn small" data-act="load-more-archive"' + (s.archiveLoadingMore ? ' disabled' : '') + '>' +
+          (s.archiveLoadingMore ? '加载中…' : '加载更多') + '</button>'
+        : '') +
+      '</div>';
   }
   return '<div class="list" data-list="archive">' + html + '</div>';
 }
@@ -222,19 +233,28 @@ export function renderLogList(s: AppState): string {
     '<input type="search" data-input="log-query" placeholder="搜索标题、域名或网址" aria-label="搜索自动关闭日志" value="' + esc(s.logQuery) + '" /></label>' +
     '<span class="grow"></span><button type="button" class="btn-ghost small" data-act="reload-summary" title="刷新日志">' + renderIcon('refresh', 12) + '刷新</button></div>';
   html += '<div class="list" data-list="log">';
-  const query = s.logQuery.trim().toLocaleLowerCase();
-  const entries = (s.summary?.recent ?? []).filter((entry) =>
-    !query || [entry.title, entry.url, entry.host, browserLabel(entry.browser)].some((value) => value.toLocaleLowerCase().includes(query)),
-  );
+  const query = s.logQuery.trim();
+  const entries = s.summary?.recent ?? [];
   if (s.summaryError) {
     html += '<div class="empty"><strong>' + renderIcon('error', 15) + '日志加载失败</strong>' + esc(s.summaryError) +
       '<div class="row-actions" style="justify-content:center;margin-top:8px"><button type="button" class="btn small" data-act="reload-summary">' + renderIcon('refresh', 12) + '重试</button></div></div>';
-  } else if (!s.summary || s.summary.recent.length === 0) {
+  } else if (s.logLoading && entries.length === 0) {
+    html += '<div class="empty">正在加载日志…</div>';
+  } else if (entries.length === 0 && !query) {
     html += '<div class="empty"><strong>还没有自动关闭记录</strong>开启自动归档并授权浏览器后，被自动关闭的标签会记录在这里。</div>';
   } else if (entries.length === 0) {
     html += '<div class="empty"><strong>没有匹配的关闭记录</strong>试试其他标题、域名或网址。</div>';
   } else {
     for (const entry of entries) html += renderLogRow(entry, nowSec);
+    const shown = entries.length;
+    const total = s.summary?.matched_count ?? s.summary?.total_count ?? shown;
+    const hasMore = shown < total;
+    html += '<div class="list-footer"><span>已显示 ' + shown + ' / 共 ' + total + ' 条</span>' +
+      (hasMore
+        ? '<button type="button" class="btn small" data-act="load-more-log"' + (s.logLoadingMore ? ' disabled' : '') + '>' +
+          (s.logLoadingMore ? '加载中…' : '加载更多') + '</button>'
+        : '') +
+      '</div>';
   }
   html += '</div>';
   return html;

@@ -172,6 +172,8 @@ pub struct AutocloseLogEntry {
 #[derive(Debug, Clone, Serialize)]
 pub struct AutocloseSummary {
     pub today_count: i64,
+    pub total_count: i64,
+    pub matched_count: i64,
     pub recent: Vec<AutocloseLogEntry>,
 }
 
@@ -198,25 +200,77 @@ pub fn summary(
     day_start: i64,
     limit: usize,
 ) -> Result<AutocloseSummary, DbError> {
-    let limit = limit.clamp(1, 100) as i64;
+    summary_filtered(conn, day_start, None, limit, 0)
+}
+
+pub fn summary_filtered(
+    conn: &Connection,
+    day_start: i64,
+    query: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> Result<AutocloseSummary, DbError> {
+    let limit = limit.clamp(1, 500) as i64;
+    let offset = offset as i64;
     let visible = "NOT EXISTS (SELECT 1 FROM excluded_hosts e WHERE l.host=e.host OR substr(l.host,-length(e.host)-1)='.'||e.host)";
-    let today_count = conn.query_row(&format!("SELECT COUNT(*) FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible} AND a.closed_at >= ?1"), [day_start], |r| r.get(0))?;
-    let mut stmt = conn.prepare(&format!("SELECT a.id,a.link_id,a.url,a.title,a.host,a.browser,a.closed_at FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible} ORDER BY a.closed_at DESC,a.id DESC LIMIT ?1"))?;
-    let recent = stmt
-        .query_map([limit], |r| {
-            Ok(AutocloseLogEntry {
-                id: r.get(0)?,
-                link_id: r.get(1)?,
-                url: r.get(2)?,
-                title: r.get(3)?,
-                host: r.get(4)?,
-                browser: r.get(5)?,
-                closed_at: r.get(6)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
+    let today_count: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible} AND a.closed_at >= ?1"),
+        [day_start],
+        |r| r.get(0),
+    )?;
+    let total_count: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible}"),
+        [],
+        |r| r.get(0),
+    )?;
+    let trimmed_query = query.map(str::trim).filter(|v| !v.is_empty()).map(str::to_lowercase);
+    let (matched_count, recent) = if let Some(q) = trimmed_query {
+        let cond = "(instr(lower(a.title),?1)>0 OR instr(lower(a.url),?1)>0 OR instr(lower(a.host),?1)>0 OR instr(lower(a.browser),?1)>0)";
+        let matched_count: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible} AND {cond}"),
+            params![q],
+            |r| r.get(0),
+        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT a.id,a.link_id,a.url,a.title,a.host,a.browser,a.closed_at FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible} AND {cond} ORDER BY a.closed_at DESC,a.id DESC LIMIT ?2 OFFSET ?3"
+        ))?;
+        let rows = stmt
+            .query_map(params![q, limit, offset], |r| {
+                Ok(AutocloseLogEntry {
+                    id: r.get(0)?,
+                    link_id: r.get(1)?,
+                    url: r.get(2)?,
+                    title: r.get(3)?,
+                    host: r.get(4)?,
+                    browser: r.get(5)?,
+                    closed_at: r.get(6)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        (matched_count, rows)
+    } else {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT a.id,a.link_id,a.url,a.title,a.host,a.browser,a.closed_at FROM autoclose_log a JOIN links l ON l.id=a.link_id WHERE {visible} ORDER BY a.closed_at DESC,a.id DESC LIMIT ?1 OFFSET ?2"
+        ))?;
+        let rows = stmt
+            .query_map(params![limit, offset], |r| {
+                Ok(AutocloseLogEntry {
+                    id: r.get(0)?,
+                    link_id: r.get(1)?,
+                    url: r.get(2)?,
+                    title: r.get(3)?,
+                    host: r.get(4)?,
+                    browser: r.get(5)?,
+                    closed_at: r.get(6)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        (total_count, rows)
+    };
     Ok(AutocloseSummary {
         today_count,
+        total_count,
+        matched_count,
         recent,
     })
 }
@@ -252,6 +306,16 @@ impl LibraryDb {
     ) -> Result<AutocloseSummary, DbError> {
         let conn = self.lock_conn()?;
         summary(&conn, day_start, limit)
+    }
+    pub fn autoclose_summary_filtered(
+        &self,
+        day_start: i64,
+        query: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<AutocloseSummary, DbError> {
+        let conn = self.lock_conn()?;
+        summary_filtered(&conn, day_start, query, limit, offset)
     }
     pub fn autoclose_recoverable_links(&self, ids: &[i64]) -> Result<HashSet<i64>, DbError> {
         let conn = self.lock_conn()?;
@@ -396,5 +460,64 @@ mod tests {
             })
             .unwrap();
         assert_eq!(total_links, 1, "排除状态下的新快照不能再写入链接");
+    }
+
+    #[test]
+    fn autoclose_summary_supports_pagination_and_sql_search() {
+        let dir = tempdir().unwrap();
+        let db = LibraryDb::open(&dir.path().join("slimmer.db")).unwrap();
+        let snapshot = Snapshot {
+            snapshot_id: "snap-log-page".into(),
+            browser: "firefox".into(),
+            browser_product: "firefox".into(),
+            tabs: (0..3)
+                .map(|i| SnapshotTab {
+                    tab_id: i + 1,
+                    window_id: 1,
+                    url: format!("https://example.com/page-{i}"),
+                    title: if i == 0 {
+                        "Special Needle".into()
+                    } else {
+                        format!("Normal Tab {i}")
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        db.apply_snapshot("session-log", &snapshot, 100).unwrap();
+        let links = db
+            .archive_links(None, None, None, None, None, false, None)
+            .unwrap();
+        db.with_conn(|conn| {
+            for (i, link) in links.iter().enumerate() {
+                let hit = crate::ext_bridge::AutocloseMatch {
+                    link_id: link.id,
+                    url: link.url.clone(),
+                    title: link.title.clone(),
+                    host: link.host.clone(),
+                    closed_at: 200 + i as i64,
+                };
+                record_log(conn, &hit, "firefox").unwrap();
+            }
+        })
+        .unwrap();
+
+        let page1 = db.autoclose_summary_filtered(0, None, 2, 0).unwrap();
+        assert_eq!(page1.total_count, 3);
+        assert_eq!(page1.matched_count, 3);
+        assert_eq!(page1.recent.len(), 2);
+
+        let page2 = db.autoclose_summary_filtered(0, None, 2, 2).unwrap();
+        assert_eq!(page2.total_count, 3);
+        assert_eq!(page2.recent.len(), 1);
+        assert_ne!(page1.recent[0].id, page2.recent[0].id);
+
+        let searched = db
+            .autoclose_summary_filtered(0, Some("needle"), 2, 0)
+            .unwrap();
+        assert_eq!(searched.total_count, 3);
+        assert_eq!(searched.matched_count, 1);
+        assert_eq!(searched.recent.len(), 1);
+        assert_eq!(searched.recent[0].title, "Special Needle");
     }
 }

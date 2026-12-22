@@ -39,7 +39,11 @@ export interface ArchiveFilterState {
   browser: BrowserKind | '';
   autoclosedOnly: boolean;
   limit?: number;
+  offset?: number;
 }
+
+export const ARCHIVE_PAGE_SIZE = 100;
+export const LOG_PAGE_SIZE = 100;
 
 export interface ArchiveQueryArgs {
   from: number | null;
@@ -49,6 +53,7 @@ export interface ArchiveQueryArgs {
   browser: string | null;
   autoclosedOnly: boolean;
   limit: number | null;
+  offset: number;
 }
 
 /** 构造 archive_links 调用参数（驼峰 JS 参数，后端自动映射 snake_case） */
@@ -61,7 +66,8 @@ export function buildArchiveQuery(filter: ArchiveFilterState, nowSec: number): A
     host: null,
     browser: filter.browser === '' ? null : filter.browser,
     autoclosedOnly: filter.autoclosedOnly,
-    limit: filter.limit ?? 200,
+    limit: filter.limit ?? ARCHIVE_PAGE_SIZE,
+    offset: filter.offset ?? 0,
   };
 }
 

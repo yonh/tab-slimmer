@@ -27,7 +27,10 @@ export interface ArchiveQueryInvokeArgs {
   browser: string | null;
   autoclosedOnly: boolean;
   limit: number | null;
+  offset?: number | null;
 }
+
+export type ArchiveCountInvokeArgs = Omit<ArchiveQueryInvokeArgs, 'limit' | 'offset'>;
 
 async function invokeCore<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauri()) throw new NotTauriError();
@@ -40,10 +43,12 @@ export const api = {
   appInfo: () => invokeCore<AppInfo>('app_info'),
   autocloseGet: () => invokeCore<AutocloseSettings>('autoclose_get'),
   autocloseSet: (settings: AutocloseSettingsPatch) => invokeCore<AutocloseSettings>('autoclose_set', { settings }),
-  autocloseRecentLog: (limit = 100) => invokeCore<AutocloseSummary>('autoclose_recent_log', { limit }),
+  autocloseRecentLog: (limit = 100, offset = 0, query: string | null = null) =>
+    invokeCore<AutocloseSummary>('autoclose_recent_log', { limit, offset, query }),
   excludedHostsGet: () => invokeCore<string[]>('excluded_hosts_get'),
   excludedHostsSet: (hosts: string[]) => invokeCore<string[]>('excluded_hosts_set', { hosts }),
   archiveLinks: (args: ArchiveQueryInvokeArgs) => invokeCore<ArchiveLink[]>('archive_links', { ...args }),
+  archiveLinksCount: (args: ArchiveCountInvokeArgs) => invokeCore<number>('archive_links_count', { ...args }),
   archiveStats: () => invokeCore<ArchiveStats>('archive_stats'),
   openUrls: (urls: string[], target?: string | null) => invokeCore<{ opened: number }>('open_urls', { urls, target: target ?? null }),
   extStatus: () => invokeCore<ExtStatusInfo>('ext_status'),

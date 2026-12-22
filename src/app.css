@@ -143,6 +143,10 @@ select.sel:focus-visible { outline: 2px solid var(--accent-soft); border-color: 
 select.sel:disabled { opacity: .55; cursor: not-allowed; }
 select.sel option { color: var(--fg); background: var(--bg-2); }
 .list { flex: 1 1 auto; overflow: auto; padding: 0 10px 10px; min-height: 0; }
+.list-footer {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 12px 8px 6px; font-size: 11px; color: var(--fg-dim);
+}
 .row-item {
   display: flex; align-items: center; gap: 9px; padding: 8px 8px; border-radius: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);

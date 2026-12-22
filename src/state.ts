@@ -55,10 +55,14 @@ export interface AppState {
 
   archiveStats: ArchiveStats | null;
   archiveLinks: ArchiveLink[];
+  archiveMatchedCount: number | null;
   archiveLoading: boolean;
+  archiveLoadingMore: boolean;
   archiveError: string;
 
   summary: AutocloseSummary | null;
+  logLoading: boolean;
+  logLoadingMore: boolean;
   summaryError: string;
 
   filter: ArchiveFilterState;
@@ -92,9 +96,13 @@ export function createInitialState(tauri: boolean): AppState {
     excludedError: '',
     archiveStats: null,
     archiveLinks: [],
+    archiveMatchedCount: null,
     archiveLoading: false,
+    archiveLoadingMore: false,
     archiveError: '',
     summary: null,
+    logLoading: false,
+    logLoadingMore: false,
     summaryError: '',
     filter: { query: '', range: 'all', browser: '' as BrowserKind | '', autoclosedOnly: false },
     liveBrowserFilter: '',

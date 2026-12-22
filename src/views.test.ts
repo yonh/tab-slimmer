@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialState } from './state';
-import { renderCloseModeBlock, renderLiveTabRow } from './views';
+import { renderArchiveList, renderCloseModeBlock, renderLiveTabRow, renderLogList, renderTabsBar } from './views';
 import type { LiveTab } from './types';
 
 function makeTab(overrides: Partial<LiveTab> = {}): LiveTab {
@@ -144,5 +144,36 @@ describe('renderCloseModeBlock', () => {
     const html = renderCloseModeBlock(state);
     expect(html).toMatch(/data-mode="instant"[^>]*class="active"/);
     expect(html).toContain('右下角 8 秒内可撤销恢复');
+  });
+});
+
+describe('pagination totals and tab badges', () => {
+  it('shows real totals on archive and log tab badges instead of capped page lengths', () => {
+    const state = createInitialState(true);
+    state.archiveStats = { total_links: 347, total_visits: 500, today_autoclosed: 337, active_sessions: 1 };
+    state.archiveLinks = [{ id: 1, url: 'https://a.com', host: 'a.com', title: 'A', first_seen_at: 1, last_seen_at: 2, browsers: ['chrome'], autoclose_count: 1, last_autoclosed_at: 2 }];
+    state.summary = { today_count: 337, total_count: 337, matched_count: 337, recent: [] };
+    const html = renderTabsBar(state);
+    expect(html).toContain('浏览存档<span class="count">347</span>');
+    expect(html).toContain('自动关闭日志<span class="count">337</span>');
+  });
+
+  it('renders load more footer for archive and log lists when more rows exist', () => {
+    const state = createInitialState(true);
+    state.archiveMatchedCount = 347;
+    state.archiveLinks = [{ id: 1, url: 'https://a.com', host: 'a.com', title: 'A', first_seen_at: 1, last_seen_at: 2, browsers: ['chrome'], autoclose_count: 1, last_autoclosed_at: 2 }];
+    const archiveHtml = renderArchiveList(state);
+    expect(archiveHtml).toContain('已显示 1 / 共 347 条');
+    expect(archiveHtml).toContain('data-act="load-more-archive"');
+
+    state.summary = {
+      today_count: 337,
+      total_count: 337,
+      matched_count: 337,
+      recent: [{ id: 9, link_id: 1, url: 'https://a.com', title: 'A', host: 'a.com', browser: 'firefox', closed_at: 100 }],
+    };
+    const logHtml = renderLogList(state);
+    expect(logHtml).toContain('已显示 1 / 共 337 条');
+    expect(logHtml).toContain('data-act="load-more-log"');
   });
 });

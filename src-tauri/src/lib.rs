@@ -102,13 +102,17 @@ fn autoclose_set(
 fn autoclose_recent_log(
     state: tauri::State<'_, db::DbHandle>,
     limit: Option<usize>,
+    offset: Option<usize>,
+    query: Option<String>,
 ) -> Result<autoclose::AutocloseSummary, String> {
     state
         .db()
         .ok_or("数据库不可用")?
-        .autoclose_summary(
+        .autoclose_summary_filtered(
             autoclose::local_day_start_or_fallback(unix_now()),
-            limit.unwrap_or(20),
+            query.as_deref(),
+            limit.unwrap_or(100),
+            offset.unwrap_or(0),
         )
         .map_err(|e| e.to_string())
 }
@@ -147,11 +151,12 @@ fn archive_links(
     browser: Option<String>,
     autoclosed_only: Option<bool>,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<Vec<library::ArchiveLink>, String> {
     state
         .db()
         .ok_or("数据库不可用")?
-        .archive_links(
+        .archive_links_page(
             from,
             to,
             query.as_deref(),
@@ -159,6 +164,30 @@ fn archive_links(
             browser.as_deref(),
             autoclosed_only.unwrap_or(false),
             limit,
+            offset,
+        )
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn archive_links_count(
+    state: tauri::State<'_, db::DbHandle>,
+    from: Option<i64>,
+    to: Option<i64>,
+    query: Option<String>,
+    host: Option<String>,
+    browser: Option<String>,
+    autoclosed_only: Option<bool>,
+) -> Result<i64, String> {
+    state
+        .db()
+        .ok_or("数据库不可用")?
+        .archive_links_count(
+            from,
+            to,
+            query.as_deref(),
+            host.as_deref(),
+            browser.as_deref(),
+            autoclosed_only.unwrap_or(false),
         )
         .map_err(|e| e.to_string())
 }
@@ -460,6 +489,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             excluded_hosts_get,
             excluded_hosts_set,
             archive_links,
+            archive_links_count,
             archive_stats,
             open::open_urls,
             ext_bridge::ext_command,

@@ -13,7 +13,7 @@ import { api, errText, isTauri } from './tapi';
 import { parseExtEvent, subscribeAll } from './events';
 import { deriveLinkStatus, loadEverConnected, markEverConnected, LINK_STATUS_TEXT } from './connection';
 import { normalizeAutoclose, normalizeHosts, parseHostList, formatHostList } from './normalize';
-import { buildArchiveQuery, findOnlineTab, groupLiveTabs, filterLiveGroups, freezableLiveTabs } from './filters';
+import { ARCHIVE_PAGE_SIZE, LOG_PAGE_SIZE, buildArchiveQuery, findOnlineTab, groupLiveTabs, filterLiveGroups, freezableLiveTabs } from './filters';
 import { isHttpUrl } from './escape';
 import { BROWSERS, EXT_RELEASE_URL, resolveBuildDir, type BrowserEntry } from './browser-registry';
 import { renderIcon } from './icons';
@@ -575,28 +575,77 @@ async function runDetect(): Promise<void> {
 
 // ---------------- 数据拉取 ----------------
 let archiveSeq = 0;
+let summarySeq = 0;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let logRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
-async function refreshArchive(): Promise<void> {
-  if (!store.get().tauri) return;
+async function refreshArchive(append = false): Promise<void> {
+  const s = store.get();
+  if (!s.tauri) return;
+  if (append && (s.archiveLoading || s.archiveLoadingMore)) return;
   const seq = ++archiveSeq;
-  store.update({ archiveLoading: true });
+  if (append) {
+    store.update({ archiveLoadingMore: true });
+  } else {
+    store.update({ archiveLoading: true });
+  }
   scheduleRender();
   try {
-    const args = buildArchiveQuery(store.get().filter, Math.floor(Date.now() / 1000));
-    const links = await api.archiveLinks(args);
+    const args = buildArchiveQuery(
+      { ...store.get().filter, limit: ARCHIVE_PAGE_SIZE, offset: append ? store.get().archiveLinks.length : 0 },
+      Math.floor(Date.now() / 1000),
+    );
+    const countArgs = {
+      from: args.from,
+      to: args.to,
+      query: args.query,
+      host: args.host,
+      browser: args.browser,
+      autoclosedOnly: args.autoclosedOnly,
+    };
+    const [links, matchedCount] = append
+      ? [await api.archiveLinks(args), store.get().archiveMatchedCount]
+      : await Promise.all([api.archiveLinks(args), api.archiveLinksCount(countArgs)]);
     if (seq !== archiveSeq) return; // 乱序保护：只接受最新请求
-    store.update({ archiveLinks: links, archiveError: '', archiveLoading: false });
+    if (append) {
+      const existing = store.get().archiveLinks;
+      const seen = new Set(existing.map((item) => item.id));
+      const merged = existing.concat(links.filter((item) => !seen.has(item.id)));
+      store.update({
+        archiveLinks: merged,
+        archiveMatchedCount: matchedCount !== null ? Math.max(matchedCount, merged.length) : null,
+        archiveError: '',
+        archiveLoadingMore: false,
+      });
+    } else {
+      store.update({
+        archiveLinks: links,
+        archiveMatchedCount: matchedCount,
+        archiveError: '',
+        archiveLoading: false,
+        archiveLoadingMore: false,
+      });
+    }
   } catch (e) {
     if (seq !== archiveSeq) return;
-    store.update({ archiveError: errText(e), archiveLinks: [], archiveLoading: false });
+    if (append) {
+      store.update({ archiveLoadingMore: false });
+      toast('加载更多存档失败：' + errText(e), true);
+    } else {
+      store.update({ archiveError: errText(e), archiveLinks: [], archiveMatchedCount: null, archiveLoading: false, archiveLoadingMore: false });
+    }
   }
   scheduleRender();
 }
 
 function scheduleArchiveRefresh(delay = 350): void {
   if (refreshTimer) clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => { refreshTimer = null; void refreshArchive(); }, delay);
+  refreshTimer = setTimeout(() => { refreshTimer = null; void refreshArchive(false); }, delay);
+}
+
+function scheduleLogRefresh(delay = 300): void {
+  if (logRefreshTimer) clearTimeout(logRefreshTimer);
+  logRefreshTimer = setTimeout(() => { logRefreshTimer = null; void refreshSummary(false); }, delay);
 }
 
 async function refreshStats(): Promise<void> {
@@ -607,12 +656,44 @@ async function refreshStats(): Promise<void> {
   } catch { /* 统计失败不阻塞主流程 */ }
 }
 
-async function refreshSummary(): Promise<void> {
+async function refreshSummary(append = false): Promise<void> {
+  const s = store.get();
+  if (!s.tauri) return;
+  if (append && (s.logLoading || s.logLoadingMore || !s.summary)) return;
+  const seq = ++summarySeq;
+  if (append) store.update({ logLoadingMore: true });
+  else store.update({ logLoading: true });
+  scheduleRender();
   try {
-    const summary = await api.autocloseRecentLog(100);
-    store.update({ summary, summaryError: '' });
+    const query = store.get().logQuery.trim() || null;
+    const offset = append ? (store.get().summary?.recent.length ?? 0) : 0;
+    const summary = await api.autocloseRecentLog(LOG_PAGE_SIZE, offset, query);
+    if (seq !== summarySeq) return;
+    if (append) {
+      const prev = store.get().summary;
+      const existing = prev?.recent ?? [];
+      const seen = new Set(existing.map((item) => item.id));
+      const merged = existing.concat(summary.recent.filter((item) => !seen.has(item.id)));
+      store.update({
+        summary: {
+          ...summary,
+          matched_count: Math.max(summary.matched_count, merged.length),
+          recent: merged,
+        },
+        summaryError: '',
+        logLoadingMore: false,
+      });
+    } else {
+      store.update({ summary, summaryError: '', logLoading: false, logLoadingMore: false });
+    }
   } catch (e) {
-    store.update({ summaryError: errText(e) });
+    if (seq !== summarySeq) return;
+    if (append) {
+      store.update({ logLoadingMore: false });
+      toast('加载更多日志失败：' + errText(e), true);
+    } else {
+      store.update({ summaryError: errText(e), logLoading: false, logLoadingMore: false });
+    }
   }
   scheduleRender();
 }
@@ -834,6 +915,7 @@ async function bootstrap(): Promise<void> {
     cancelAllClosingJobs();
     if (rafId !== null) cancelAnimationFrame(rafId);
     if (refreshTimer) clearTimeout(refreshTimer);
+    if (logRefreshTimer) clearTimeout(logRefreshTimer);
   });
   (import.meta as ImportMeta & { hot?: { dispose: (cb: () => void) => void } }).hot?.dispose(() => {
     try { unlisten?.(); } catch { /* ignore */ }
@@ -1230,10 +1312,16 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       void loadAutoclose();
       return;
     case 'reload-archive':
-      void refreshArchive();
+      void refreshArchive(false);
+      return;
+    case 'load-more-archive':
+      void refreshArchive(true);
       return;
     case 'reload-summary':
-      void refreshSummary();
+      void refreshSummary(false);
+      return;
+    case 'load-more-log':
+      void refreshSummary(true);
       return;
     case 'retry-info':
       void loadAppInfo();
@@ -1412,7 +1500,7 @@ app.addEventListener('input', (e) => {
   }
   if (el.dataset.input === 'log-query') {
     store.update({ logQuery: el.value });
-    scheduleRender();
+    scheduleLogRefresh(300);
     return;
   }
   if (el.dataset.input === 'filter-query') {

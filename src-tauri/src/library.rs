@@ -275,6 +275,67 @@ impl LibraryDb {
         Ok(())
     }
 
+    fn archive_where_clause(
+        from: Option<i64>,
+        to: Option<i64>,
+        query: Option<&str>,
+        host: Option<&str>,
+        browser: Option<&str>,
+        autoclosed_only: bool,
+    ) -> (String, Vec<rusqlite::types::Value>) {
+        let mut where_sql = String::from(" WHERE NOT EXISTS (SELECT 1 FROM excluded_hosts e WHERE l.host=e.host OR substr(l.host,-length(e.host)-1)='.'||e.host)");
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(v) = from {
+            values.push(v.into());
+            where_sql.push_str(&format!(" AND l.last_seen_at >= ?{}", values.len()));
+        }
+        if let Some(v) = to {
+            values.push(v.into());
+            where_sql.push_str(&format!(" AND l.last_seen_at <= ?{}", values.len()));
+        }
+        if let Some(v) = query.map(str::trim).filter(|v| !v.is_empty()) {
+            values.push(v.to_lowercase().into());
+            let i = values.len();
+            where_sql.push_str(&format!(" AND (instr(lower(l.latest_title),?{i})>0 OR instr(lower(l.url),?{i})>0 OR instr(lower(l.host),?{i})>0)"));
+        }
+        if let Some(v) = host.map(str::trim).filter(|v| !v.is_empty()) {
+            let h = v.trim_end_matches('.').to_ascii_lowercase();
+            for _ in 0..3 {
+                values.push(h.clone().into());
+            }
+            let i = values.len() - 2;
+            where_sql.push_str(&format!(" AND (lower(l.host)=?{i} OR (length(l.host)>length(?{}) AND substr(lower(l.host),-length(?{})-1)='.'||?{}))", i + 1, i + 1, i + 2));
+        }
+        if let Some(v) = browser {
+            values.push(v.to_string().into());
+            where_sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM page_appearances p WHERE p.link_id=l.id AND p.browser=?{})",
+                values.len()
+            ));
+        }
+        if autoclosed_only {
+            where_sql.push_str(" AND EXISTS (SELECT 1 FROM autoclose_log a WHERE a.link_id=l.id AND NOT EXISTS (SELECT 1 FROM excluded_hosts e WHERE l.host=e.host OR substr(l.host,-length(e.host)-1)='.'||e.host))");
+        }
+        (where_sql, values)
+    }
+
+    pub fn archive_links_count(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+        query: Option<&str>,
+        host: Option<&str>,
+        browser: Option<&str>,
+        autoclosed_only: bool,
+    ) -> Result<i64, DbError> {
+        let conn = self.lock_conn()?;
+        let (where_sql, values) =
+            Self::archive_where_clause(from, to, query, host, browser, autoclosed_only);
+        let sql = format!("SELECT COUNT(*) FROM links l{where_sql}");
+        let count: i64 = conn.query_row(&sql, params_from_iter(values), |r| r.get(0))?;
+        Ok(count)
+    }
+
     pub fn archive_links(
         &self,
         from: Option<i64>,
@@ -285,42 +346,34 @@ impl LibraryDb {
         autoclosed_only: bool,
         limit: Option<usize>,
     ) -> Result<Vec<ArchiveLink>, DbError> {
+        self.archive_links_page(from, to, query, host, browser, autoclosed_only, limit, None)
+    }
+
+    pub fn archive_links_page(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+        query: Option<&str>,
+        host: Option<&str>,
+        browser: Option<&str>,
+        autoclosed_only: bool,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<Vec<ArchiveLink>, DbError> {
         let conn = self.lock_conn()?;
-        let mut sql = String::from("SELECT l.id,l.url,l.host,l.latest_title,l.first_seen_at,l.last_seen_at FROM links l WHERE NOT EXISTS (SELECT 1 FROM excluded_hosts e WHERE l.host=e.host OR substr(l.host,-length(e.host)-1)='.'||e.host)");
-        let mut values: Vec<rusqlite::types::Value> = Vec::new();
-        if let Some(v) = from {
-            values.push(v.into());
-            sql.push_str(&format!(" AND l.last_seen_at >= ?{}", values.len()));
-        }
-        if let Some(v) = to {
-            values.push(v.into());
-            sql.push_str(&format!(" AND l.last_seen_at <= ?{}", values.len()));
-        }
-        if let Some(v) = query.map(str::trim).filter(|v| !v.is_empty()) {
-            values.push(v.to_lowercase().into());
-            let i = values.len();
-            sql.push_str(&format!(" AND (instr(lower(l.latest_title),?{i})>0 OR instr(lower(l.url),?{i})>0 OR instr(lower(l.host),?{i})>0)"));
-        }
-        if let Some(v) = host.map(str::trim).filter(|v| !v.is_empty()) {
-            let h = v.trim_end_matches('.').to_ascii_lowercase();
-            for _ in 0..3 {
-                values.push(h.clone().into());
-            }
-            let i = values.len() - 2;
-            sql.push_str(&format!(" AND (lower(l.host)=?{i} OR (length(l.host)>length(?{}) AND substr(lower(l.host),-length(?{})-1)='.'||?{}))", i+1, i+1, i+2));
-        }
-        if let Some(v) = browser {
-            values.push(v.to_string().into());
-            sql.push_str(&format!(" AND EXISTS (SELECT 1 FROM page_appearances p WHERE p.link_id=l.id AND p.browser=?{})", values.len()));
-        }
-        if autoclosed_only {
-            sql.push_str(" AND EXISTS (SELECT 1 FROM autoclose_log a WHERE a.link_id=l.id AND NOT EXISTS (SELECT 1 FROM excluded_hosts e WHERE l.host=e.host OR substr(l.host,-length(e.host)-1)='.'||e.host))");
-        }
+        let (where_sql, mut values) =
+            Self::archive_where_clause(from, to, query, host, browser, autoclosed_only);
+        let mut sql = format!(
+            "SELECT l.id,l.url,l.host,l.latest_title,l.first_seen_at,l.last_seen_at FROM links l{where_sql}"
+        );
         let limit = limit.unwrap_or(200).clamp(1, 500) as i64;
         values.push(limit.into());
+        let limit_idx = values.len();
+        let offset = offset.unwrap_or(0) as i64;
+        values.push(offset.into());
+        let offset_idx = values.len();
         sql.push_str(&format!(
-            " ORDER BY l.last_seen_at DESC,l.id DESC LIMIT ?{}",
-            values.len()
+            " ORDER BY l.last_seen_at DESC,l.id DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
         ));
         let mut stmt = conn.prepare(&sql)?;
         let base = stmt
@@ -492,6 +545,20 @@ mod tests {
                 .len(),
             0
         );
+        assert_eq!(
+            db.archive_links_count(None, None, None, Some("example.com"), None, false)
+                .unwrap(),
+            2
+        );
+        let first_page = db
+            .archive_links_page(None, None, None, Some("example.com"), None, false, Some(1), Some(0))
+            .unwrap();
+        let second_page = db
+            .archive_links_page(None, None, None, Some("example.com"), None, false, Some(1), Some(1))
+            .unwrap();
+        assert_eq!(first_page.len(), 1);
+        assert_eq!(second_page.len(), 1);
+        assert_ne!(first_page[0].id, second_page[0].id);
     }
 
     #[test]

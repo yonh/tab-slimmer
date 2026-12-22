@@ -49,6 +49,8 @@ export interface AutocloseLogEntry {
 
 export interface AutocloseSummary {
   today_count: number;
+  total_count: number;
+  matched_count: number;
   recent: AutocloseLogEntry[];
 }
 
