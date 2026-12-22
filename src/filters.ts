@@ -148,18 +148,20 @@ export function filterLiveGroups(
   groups: ReturnType<typeof groupLiveTabs>,
   browser: LiveBrowserProduct | '',
   query = '',
+  windowExclusions: Readonly<Record<string, number[]>> = {},
 ): ReturnType<typeof groupLiveTabs> {
   const q = query.trim().toLowerCase();
   const filtered: ReturnType<typeof groupLiveTabs> = [];
   for (const group of groups) {
     if (browser && group.browser !== browser) continue;
-    const windows = group.windows.map((window) => ({
+    const excludedWindows = new Set(windowExclusions[group.sessionId] ?? []);
+    const windows = group.windows.filter((window) => !excludedWindows.has(window.windowId)).map((window) => ({
       ...window,
       tabs: q
         ? window.tabs.filter((tab) => `${tab.title} ${tab.url} ${tab.host}`.toLowerCase().includes(q))
         : window.tabs,
     })).filter((window) => window.tabs.length > 0);
-    if (windows.length > 0) filtered.push({ ...group, windows });
+    if (windows.length > 0 || (!q && Object.hasOwn(windowExclusions, group.sessionId))) filtered.push({ ...group, windows });
   }
   return filtered;
 }

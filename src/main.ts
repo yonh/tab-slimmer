@@ -658,11 +658,28 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       store.update({ liveBrowserFilter: (el.dataset.browser || '') as AppState['liveBrowserFilter'] });
       scheduleRender();
       return;
-    case 'toggle-live-window': {
-      const key = (el.dataset.session || '') + ':' + (el.dataset.windowId || '');
-      const collapsed = new Set(s.collapsedLiveWindows);
-      if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
-      store.update({ collapsedLiveWindows: [...collapsed] });
+    case 'filter-live-window': {
+      const session = el.dataset.session || '';
+      if (!session) return;
+      const windowId = Number(el.dataset.windowId);
+      const payload = s.connections[session];
+      const availableWindows = new Set(payload?.tabs.map((tab) => tab.windowId) ?? []);
+      if (!payload || !Number.isInteger(windowId) || !availableWindows.has(windowId)) return;
+      const liveWindowExclusions = { ...s.liveWindowExclusions };
+      const excluded = new Set((liveWindowExclusions[session] ?? []).filter((id) => availableWindows.has(id)));
+      if (excluded.has(windowId)) excluded.delete(windowId); else excluded.add(windowId);
+      if (excluded.size === 0) delete liveWindowExclusions[session];
+      else liveWindowExclusions[session] = [...excluded];
+      store.update({ liveWindowExclusions });
+      scheduleRender();
+      return;
+    }
+    case 'toggle-live-browser': {
+      const session = el.dataset.session || '';
+      if (!session) return;
+      const collapsed = new Set(s.collapsedLiveBrowsers);
+      if (collapsed.has(session)) collapsed.delete(session); else collapsed.add(session);
+      store.update({ collapsedLiveBrowsers: [...collapsed] });
       scheduleRender();
       return;
     }

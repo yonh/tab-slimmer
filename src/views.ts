@@ -263,12 +263,14 @@ export function renderLiveList(s: AppState): string {
       '请在浏览器中加载 TabSlimmer 扩展并打开标签页，这里会实时展示每个标签的保护状态与自动归档倒计时。' +
       '<div class="row-actions" style="justify-content:center;margin-top:8px"><button type="button" class="btn small" data-act="open-guide">' + renderIcon('info', 12) + '查看安装引导</button></div></div></div>';
   }
-  const groups = filterLiveGroups(allGroups, s.liveBrowserFilter, s.liveQuery);
+  const groups = filterLiveGroups(allGroups, s.liveBrowserFilter, s.liveQuery, s.liveWindowExclusions);
+  const groupsBySession = new Map(allGroups.map((group) => [group.sessionId, group]));
   const counts = new Map<string, number>();
   for (const group of allGroups) counts.set(group.browser, (counts.get(group.browser) ?? 0) + group.payload.tabs.length);
   const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
   const visibleCount = groups.reduce((sum, group) => sum + group.windows.reduce((n, window) => n + window.tabs.length, 0), 0);
   const nowSec = Math.floor(Date.now() / 1000);
+  const noWindowSelected = groups.some((group) => group.windows.length === 0 && Object.hasOwn(s.liveWindowExclusions, group.sessionId));
   let html = '<div class="live-toolbar"><nav class="seg live-browser-tabs" role="tablist" aria-label="按浏览器筛选当前标签">' +
     '<button type="button" role="tab" class="live-browser-tab' + (s.liveBrowserFilter === '' ? ' active' : '') + '" aria-selected="' + (s.liveBrowserFilter === '') + '" data-act="filter-live-browser" data-browser="">' + renderIcon('browser', 12) + '全部 (' + total + ')</button>';
   const products = [...LIVE_BROWSER_PRODUCTS];
@@ -285,6 +287,8 @@ export function renderLiveList(s: AppState): string {
   if (visibleCount === 0) {
     html += s.liveQuery.trim()
       ? '<div class="empty"><strong>没有匹配的标签</strong>试试其他标题、域名或网址。</div>'
+      : noWindowSelected
+      ? '<div class="empty"><strong>没有选中的窗口</strong>点击上方窗口贴片以显示标签。</div>'
       : s.liveBrowserFilter
       ? '<div class="empty"><strong>该浏览器当前没有在线标签</strong>请选择其他浏览器，或切回“全部”。</div>'
       : '<div class="empty"><strong>当前没有在线标签</strong>浏览器连接仍在线，打开的标签会显示在这里。</div>';
@@ -294,15 +298,23 @@ export function renderLiveList(s: AppState): string {
   }
   for (const g of groups) {
     const groupTabCount = g.windows.reduce((sum, window) => sum + window.tabs.length, 0);
-    html += '<div class="group-head" data-key="browser:' + esc(g.sessionId) + '">' + renderBrowserMark(g.browser) + esc(browserLabel(g.browser)) +
-      ' <span class="win">· ' + g.windows.length + ' 个窗口 · ' + groupTabCount + ' 个标签</span></div>';
-    for (const w of g.windows) {
-      const windowKey = g.sessionId + ':' + w.windowId;
-      const collapsed = s.collapsedLiveWindows.includes(windowKey);
-      html += '<div class="group-head window-head" data-key="window:' + esc(windowKey) + '" style="top:0">' +
-        '<button type="button" class="window-toggle" data-act="toggle-live-window" data-session="' + esc(g.sessionId) + '" data-window-id="' + w.windowId + '" aria-expanded="' + !collapsed + '" title="' + (collapsed ? '展开窗口' : '折叠窗口') + '">' +
-        renderIcon(collapsed ? 'chevronRight' : 'chevronDown', 13) + '<span class="win">窗口 ' + esc(w.windowId) + ' · ' + w.tabs.length + ' 个标签</span></button></div>';
-      if (!collapsed) {
+    const sourceGroup = groupsBySession.get(g.sessionId)!;
+    const excludedWindows = new Set(s.liveWindowExclusions[g.sessionId] ?? []);
+    const collapsed = s.collapsedLiveBrowsers.includes(g.sessionId);
+    const browserName = browserLabel(g.browser);
+    html += '<div class="group-head browser-head" data-key="browser:' + esc(g.sessionId) + '">' +
+      '<button type="button" class="browser-group-toggle" data-act="toggle-live-browser" data-session="' + esc(g.sessionId) + '" aria-expanded="' + !collapsed + '" aria-label="' + (collapsed ? '展开' : '折叠') + esc(browserName) + '标签" title="' + (collapsed ? '展开' : '折叠') + esc(browserName) + '标签">' +
+      renderIcon(collapsed ? 'chevronRight' : 'chevronDown', 13) + renderBrowserMark(g.browser) + esc(browserName) +
+      ' <span class="win">· ' + g.windows.length + ' 个窗口 · ' + groupTabCount + ' 个标签</span></button>' +
+      '<nav class="browser-window-tabs" role="tablist" aria-label="筛选' + esc(browserName) + '窗口">' +
+      sourceGroup.windows.map((window) => {
+        const active = !excludedWindows.has(window.windowId);
+        return '<button type="button" role="tab" class="' + (active ? 'active' : '') + '" aria-selected="' + active + '" data-act="filter-live-window" data-session="' + esc(g.sessionId) + '" data-window-id="' + window.windowId + '" title="窗口 ' + window.windowId + '，' + window.tabs.length + ' 个标签">窗口 ' + window.windowId + '</button>';
+      }).join('') +
+      '</nav></div>';
+    if (!collapsed) {
+      for (const w of g.windows) {
+        const windowKey = g.sessionId + ':' + w.windowId;
         html += '<div class="window-tabs" data-key="window-tabs:' + esc(windowKey) + '">';
         for (const tab of w.tabs) html += renderLiveTabRow(g.sessionId, g.payload, tab, s, nowSec);
         html += '</div>';
