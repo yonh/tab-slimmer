@@ -548,7 +548,7 @@ function renderGuideCard(entry: BrowserEntry, s: AppState): string {
   html += '<div class="path" title="扩展安装来源">' + V.esc(buildDir || '从 GitHub Release 下载对应浏览器 ZIP 并解压') + '</div>';
   html += '<div class="card-actions">' + (buildDir
     ? '<button type="button" class="btn-ghost small" data-act="guide-copy" data-browser="' + V.esc(entry.id) + '">' + renderIcon('copy', 12) + '复制路径</button>' +
-      '<button type="button" class="btn-ghost small" data-act="guide-reveal" data-browser="' + V.esc(entry.id) + '">' + renderIcon('folder', 12) + '在 Finder 显示</button>'
+      '<button type="button" class="btn-ghost small" data-act="guide-reveal" data-browser="' + V.esc(entry.id) + '">' + renderIcon('folder', 12) + '打开构建目录</button>'
     : '<button type="button" class="btn-ghost small" data-act="guide-release">' + renderIcon('external', 12) + '下载扩展 ZIP</button>') + '</div>';
   if (active) {
     html += '<ol class="steps">' + entry.steps.map((st) => '<li>' + V.esc(st) + '</li>').join('') + '</ol>';
@@ -983,6 +983,9 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
     case 'install-update':
       void installAvailableUpdate();
       return;
+    case 'quit-app':
+      try { await api.quit(); } catch (e) { toast('退出失败：' + errText(e), true); }
+      return;
     case 'close-modal':
       modal = null;
       currentMessagesClear();
@@ -1245,7 +1248,7 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       void runDetect();
       return;
     case 'reveal-data-dir':
-      try { await api.revealDataDir(); toast('已在 Finder 打开数据目录'); }
+      try { await api.revealDataDir(); toast('已打开数据目录'); }
       catch (e) { toast('打开数据目录失败：' + errText(e), true); }
       return;
     case 'locate': {
@@ -1353,9 +1356,9 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       const dir = resolveBuildDir(entry);
       if (!dir) return;
       try {
-        await api.revealInFinder(dir);
+        await api.revealBuildDirectory(dir);
       } catch (e) {
-        toast('无法在 Finder 显示：' + errText(e), true);
+        toast('无法打开构建目录：' + errText(e), true);
       }
       return;
     }

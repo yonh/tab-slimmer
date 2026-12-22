@@ -1,49 +1,364 @@
-/**
- * browsers.rs — 安装引导面板的本机能力：浏览器检测 / 扩展管理页唤起 / Finder 定位
- *
- * 前端浏览器注册表（src/browser-registry.ts）给出 macOS App 名与扩展管理页 URL；
- * 这里只做最薄的 `open` 封装，失败返回 Err 由前端走降级路径（复制路径 + 指引）。
- */
-use std::path::Path;
-use std::process::Command;
+//! Native browser detection and launch. IPC accepts known browser identities, not executable paths.
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-const OPEN: &str = "/usr/bin/open";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Browser {
+    Chrome,
+    Chromium,
+    Edge,
+    Firefox,
+}
 
-/// 检测 `/Applications/<app>.app` 存在性，返回已装的 App 名子集（保序）。
+impl Browser {
+    fn from_app(app: &str) -> Option<Self> {
+        match app {
+            "Google Chrome" => Some(Self::Chrome),
+            "Chromium" => Some(Self::Chromium),
+            "Microsoft Edge" => Some(Self::Edge),
+            "Firefox" => Some(Self::Firefox),
+            _ => None,
+        }
+    }
+
+    fn app(self) -> &'static str {
+        match self {
+            Self::Chrome => "Google Chrome",
+            Self::Chromium => "Chromium",
+            Self::Edge => "Microsoft Edge",
+            Self::Firefox => "Firefox",
+        }
+    }
+
+    fn extensions_url(self) -> &'static str {
+        match self {
+            Self::Chrome | Self::Chromium => "chrome://extensions",
+            Self::Edge => "edge://extensions",
+            Self::Firefox => "about:debugging#/runtime/this-firefox",
+        }
+    }
+
+    pub(crate) fn for_target(target: &str) -> Result<&'static [Self], String> {
+        match target {
+            "chrome" => Ok(&[Self::Chrome, Self::Chromium]),
+            "chromium" => Ok(&[Self::Chromium, Self::Chrome]),
+            "edge" => Ok(&[Self::Edge]),
+            "firefox" => Ok(&[Self::Firefox]),
+            _ => Err(format!("不支持的打开目标：{target}")),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Launcher {
+    program: PathBuf,
+    prefix: Vec<String>,
+}
+
+impl Launcher {
+    fn new(program: impl Into<PathBuf>, prefix: &[&str]) -> Self {
+        Self {
+            program: program.into(),
+            prefix: prefix.iter().map(|arg| (*arg).into()).collect(),
+        }
+    }
+
+    fn launch(&self, args: &[impl AsRef<OsStr>]) -> Result<(), String> {
+        let mut command = Command::new(&self.program);
+        command.args(&self.prefix).args(args);
+        launch_process(command)
+    }
+}
+
+/// Detect spawn errors and early nonzero exits without waiting for a GUI browser to quit.
+fn launch_process(mut command: Command) -> Result<(), String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("{program}：{err}"))?;
+    let deadline = Instant::now() + Duration::from_millis(200);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{program}：{status}")),
+            Err(err) => return Err(format!("{program}：{err}")),
+            Ok(None) if Instant::now() >= deadline => {
+                // Reap Linux children even when the app remains open for a long time.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|path| is_executable(path))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(target_os = "windows")]
+fn is_executable(path: &Path) -> bool {
+    path.is_absolute() && path.is_file()
+}
+
+#[cfg(target_os = "linux")]
+fn browser_launcher(browser: Browser) -> Option<Launcher> {
+    let (names, flatpak): (&[&str], &str) = match browser {
+        Browser::Chrome => (
+            &["google-chrome-stable", "google-chrome"],
+            "com.google.Chrome",
+        ),
+        Browser::Chromium => (&["chromium", "chromium-browser"], "org.chromium.Chromium"),
+        Browser::Edge => (
+            &["microsoft-edge-stable", "microsoft-edge"],
+            "com.microsoft.Edge",
+        ),
+        Browser::Firefox => (&["firefox", "firefox-esr"], "org.mozilla.firefox"),
+    };
+    for name in names {
+        if let Some(binary) = find_on_path(name).or_else(|| {
+            ["/usr/bin", "/usr/local/bin", "/snap/bin"]
+                .iter()
+                .map(|dir| Path::new(dir).join(name))
+                .find(|path| is_executable(path))
+        }) {
+            return Some(Launcher::new(binary, &[]));
+        }
+    }
+    let binary = find_on_path("flatpak")?;
+    let installed = Command::new(&binary)
+        .args(["info", "--show-location", flatpak])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    installed.then(|| Launcher::new(binary, &["run", flatpak]))
+}
+
+#[cfg(target_os = "macos")]
+fn browser_launcher(browser: Browser) -> Option<Launcher> {
+    let bundle = format!("{}.app", browser.app());
+    let mut dirs = vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join("Applications"));
+    }
+    let app = dirs
+        .into_iter()
+        .map(|dir| dir.join(&bundle))
+        .find(|path| path.is_dir())?;
+    Some(Launcher::new("/usr/bin/open", &["-a", app.to_str()?]))
+}
+
+#[cfg(target_os = "windows")]
+fn browser_launcher(browser: Browser) -> Option<Launcher> {
+    use winreg::{enums::*, RegKey};
+    let (exe, relative) = match browser {
+        Browser::Chrome => ("chrome.exe", "Google/Chrome/Application/chrome.exe"),
+        Browser::Chromium => ("chromium.exe", "Chromium/Application/chrome.exe"),
+        Browser::Edge => ("msedge.exe", "Microsoft/Edge/Application/msedge.exe"),
+        Browser::Firefox => ("firefox.exe", "Mozilla Firefox/firefox.exe"),
+    };
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [0, KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            let path = RegKey::predef(root)
+                .open_subkey_with_flags(&key, KEY_READ | view)
+                .and_then(|entry| entry.get_value::<std::ffi::OsString, _>(""))
+                .ok()
+                .map(PathBuf::from);
+            if let Some(path) = path.filter(|path| is_executable(path)) {
+                return Some(Launcher::new(path, &[]));
+            }
+        }
+    }
+    [
+        "LOCALAPPDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .map(|dir| Path::new(&dir).join(relative))
+    .find(|path| is_executable(path))
+    .or_else(|| find_on_path(exe))
+    .map(|path| Launcher::new(path, &[]))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn browser_launcher(_browser: Browser) -> Option<Launcher> {
+    None
+}
+
+pub(crate) fn launch_browser(choices: &[Browser], urls: &[String]) -> Result<(), String> {
+    for &browser in choices {
+        if let Some(launcher) = browser_launcher(browser) {
+            // No fallback to another browser when an explicitly selected launch fails.
+            return launcher.launch(urls);
+        }
+    }
+    Err(format!(
+        "未安装或找不到 {}",
+        choices
+            .iter()
+            .map(|b| b.app())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    ))
+}
+
 #[tauri::command]
-pub fn detect_browsers(apps: Vec<String>) -> Vec<String> {
+pub async fn detect_browsers(apps: Vec<String>) -> Vec<String> {
     apps.into_iter()
-        .filter(|a| !a.contains('/'))
-        .filter(|a| Path::new(&format!("/Applications/{a}.app")).exists())
+        .filter(|app| Browser::from_app(app).and_then(browser_launcher).is_some())
         .collect()
 }
 
-/// `open -a "<app>" "<url>"` —— 用指定浏览器打开扩展管理页。
-#[tauri::command]
-pub fn open_ext_page(app: String, url: String) -> Result<(), String> {
-    run_open(&["-a", &app, &url])
+fn allowed_extension_browser(app: &str, url: &str) -> Result<Browser, String> {
+    Browser::from_app(app)
+        .filter(|browser| browser.extensions_url() == url)
+        .ok_or_else(|| "不支持的浏览器扩展管理页".into())
 }
 
-/// `open -R "<path>"` —— 在 Finder 中定位构建产物目录（便于拖拽选择）。
 #[tauri::command]
-pub fn reveal_in_finder(path: String) -> Result<(), String> {
-    run_open(&["-R", &path])
+pub async fn open_ext_page(app: String, url: String) -> Result<(), String> {
+    let browser = allowed_extension_browser(&app, &url)?;
+    launch_browser(&[browser], &[url])
 }
 
-fn run_open(args: &[&str]) -> Result<(), String> {
-    let out = Command::new(OPEN)
-        .args(args)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
+#[tauri::command]
+pub async fn reveal_build_directory(path: String) -> Result<(), String> {
+    open_directory(Path::new(&path))
+}
+
+pub(crate) fn open_directory(path: &Path) -> Result<(), String> {
+    // Canonicalize to an absolute directory so names beginning with '-' are not options.
+    let path = path
+        .canonicalize()
+        .map_err(|err| format!("无法定位目录：{err}"))?;
+    if !path.is_dir() {
+        return Err("该路径不是目录".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // ShellExecute accepts ordinary Win32/UNC paths, not Rust's verbatim canonical form.
+        return shell_open_windows(
+            std::path::absolute(path_for_windows(&path))
+                .map_err(|err| err.to_string())?
+                .as_os_str(),
+        );
+    }
+    #[cfg(not(target_os = "windows"))]
+    open_system(path.as_os_str())
+}
+
+#[cfg(target_os = "windows")]
+fn path_for_windows(path: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+    let mut components = path.components();
+    match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(drive) => {
+                PathBuf::from(format!("{}:\\", char::from(drive))).join(components.as_path())
+            }
+            Prefix::VerbatimUNC(server, share) => {
+                let mut unc = std::ffi::OsString::from(r"\\");
+                unc.push(server);
+                unc.push(r"\");
+                unc.push(share);
+                unc.push(r"\");
+                PathBuf::from(unc).join(components.as_path())
+            }
+            _ => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open_windows(path_or_url: &OsStr) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide: Vec<u16> = path_or_url.encode_wide().collect();
+    if wide.contains(&0) {
+        return Err("目标含无效字符".into());
+    }
+    let wide: Vec<u16> = wide.into_iter().chain([0]).collect();
+    // No command shell, switches, or user-controlled verb.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            null(),
+            wide.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if result > 32 {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if stderr.is_empty() {
-            format!("open 退出码 {}", out.status)
+        Err(format!("系统无法打开目标（ShellExecuteW: {result}）"))
+    }
+}
+
+pub(crate) fn open_system(path_or_url: &OsStr) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        Launcher::new("/usr/bin/open", &[]).launch(&[path_or_url])
+    }
+    #[cfg(target_os = "windows")]
+    {
+        shell_open_windows(path_or_url)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(gio) = find_on_path("gio") {
+            if let Err(gio_err) = Launcher::new(gio, &["open"]).launch(&[path_or_url]) {
+                if let Some(xdg) = find_on_path("xdg-open") {
+                    return Launcher::new(xdg, &[])
+                        .launch(&[path_or_url])
+                        .map_err(|xdg_err| format!("{gio_err}；{xdg_err}"));
+                }
+                return Err(gio_err);
+            }
+            Ok(())
+        } else if let Some(xdg) = find_on_path("xdg-open") {
+            Launcher::new(xdg, &[]).launch(&[path_or_url])
         } else {
-            stderr
-        })
+            Err("找不到 gio 或 xdg-open，无法打开系统默认应用".into())
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        let _ = path_or_url;
+        Err("当前系统不支持打开系统默认应用".into())
     }
 }
 
@@ -51,21 +366,46 @@ fn run_open(args: &[&str]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    // macOS 上 /Applications/Safari.app 恒存在；FakeXyz 恒不存在
     #[test]
-    #[cfg(target_os = "macos")]
-    fn detect_browsers_returns_only_installed_subset() {
-        let found = detect_browsers(vec![
-            "Safari".to_string(),
-            "DefinitelyNotInstalledAppXyz123".to_string(),
-        ]);
-        assert_eq!(found, vec!["Safari".to_string()]);
+    fn only_known_browser_extension_pages_are_allowed() {
+        assert_eq!(
+            allowed_extension_browser("Chromium", "chrome://extensions"),
+            Ok(Browser::Chromium)
+        );
+        assert!(
+            allowed_extension_browser("Firefox", "about:debugging#/runtime/this-firefox").is_ok()
+        );
+        assert!(allowed_extension_browser("Firefox", "chrome://extensions").is_err());
+        assert!(allowed_extension_browser("Google Chrome", "chrome://settings").is_err());
+        assert!(
+            allowed_extension_browser("../Firefox", "about:debugging#/runtime/this-firefox")
+                .is_err()
+        );
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
-    fn detect_browsers_rejects_path_traversal() {
-        let found = detect_browsers(vec!["../etc/passwd".to_string()]);
-        assert!(found.is_empty());
+    fn chromium_variants_can_restore_each_others_archives_only_if_preferred_missing() {
+        assert_eq!(
+            Browser::for_target("chromium").unwrap(),
+            &[Browser::Chromium, Browser::Chrome]
+        );
+        assert_eq!(Browser::for_target("edge").unwrap(), &[Browser::Edge]);
+        assert!(Browser::for_target("not-a-browser").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_non_executable_file_as_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("chromium");
+        std::fs::write(&binary, "").unwrap();
+        assert!(!is_executable(&binary));
+        assert!(!is_executable(dir.path()));
+    }
+
+    #[test]
+    fn directory_open_rejects_a_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(open_directory(file.path()).unwrap_err(), "该路径不是目录");
     }
 }

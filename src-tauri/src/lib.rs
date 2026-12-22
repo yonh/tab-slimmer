@@ -15,6 +15,8 @@ pub mod ext_bridge;
 pub mod library;
 pub mod lifecycle;
 pub mod links_fts;
+#[cfg(target_os = "linux")]
+mod linux_autostart;
 pub mod migrate;
 pub mod open;
 pub mod projector;
@@ -199,10 +201,21 @@ fn live_tabs_snapshot(
     }
 }
 
+fn launch_at_login_enabled(app: &tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_autostart::is_enabled(app)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        app.autolaunch().is_enabled().map_err(|e| e.to_string())
+    }
+}
+
 #[tauri::command]
 fn autostart_status(app: tauri::AppHandle) -> lifecycle::AutostartStatus {
-    use tauri_plugin_autostart::ManagerExt;
-    match app.autolaunch().is_enabled() {
+    match launch_at_login_enabled(&app) {
         Ok(enabled) => lifecycle::AutostartStatus {
             supported: true,
             enabled,
@@ -217,15 +230,16 @@ fn autostart_status(app: tauri::AppHandle) -> lifecycle::AutostartStatus {
 }
 #[tauri::command]
 fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    use tauri_plugin_autostart::ManagerExt;
-    let manager = app.autolaunch();
-    (if enabled {
-        manager.enable()
-    } else {
-        manager.disable()
-    })
-    .map_err(|e| format!("设置登录自启动失败：{e}"))?;
-    match manager.is_enabled() {
+    #[cfg(target_os = "linux")]
+    let result = linux_autostart::set(&app, enabled);
+    #[cfg(not(target_os = "linux"))]
+    let result = {
+        use tauri_plugin_autostart::ManagerExt;
+        let manager = app.autolaunch();
+        (if enabled { manager.enable() } else { manager.disable() }).map_err(|e| e.to_string())
+    };
+    result.map_err(|e| format!("设置登录自启动失败：{e}"))?;
+    match launch_at_login_enabled(&app) {
         Ok(actual) if actual == enabled => Ok(()),
         Ok(actual) => Err(format!(
             "自启动状态校验不一致（期望 {enabled}，实际 {actual}）"
@@ -235,9 +249,19 @@ fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
 }
 
 #[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    if let Some(state) = app.try_state::<db::DbHandle>() {
+        if let Some(db) = state.db() {
+            let _ = db.end_all_sessions(unix_now());
+        }
+    }
+    app.exit(0);
+}
+
+#[tauri::command]
 fn reveal_data_dir(app: tauri::AppHandle) -> Result<(), String> {
     let path = data_dir(&app)?;
-    browsers::reveal_in_finder(path.display().to_string())
+    browsers::open_directory(&path)
 }
 
 fn notify_settings_changed(
@@ -345,19 +369,12 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<TrayIcon> {
         )
         .tooltip("精简标签 · TabSlimmer")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "linux"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
             "toggle" => tray_toggle(app),
             "pause" => tray_pause(app),
-            "quit" => {
-                if let Some(state) = app.try_state::<db::DbHandle>() {
-                    if let Some(db) = state.db() {
-                        let _ = db.end_all_sessions(unix_now());
-                    }
-                }
-                app.exit(0);
-            }
+            "quit" => quit_app(app.clone()),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -469,8 +486,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             set_launch_at_login,
             browsers::detect_browsers,
             browsers::open_ext_page,
-            browsers::reveal_in_finder,
-            reveal_data_dir
+            browsers::reveal_build_directory,
+            reveal_data_dir,
+            quit_app
         ])
         .setup(|app| {
             let dir = data_dir_override().or_else(|| app.path().app_data_dir().ok());
@@ -509,12 +527,14 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                 label,
                 event: tauri::WindowEvent::CloseRequested { api, .. },
                 ..
-            } if label == "main"
-                && lifecycle::on_close_request() == lifecycle::CloseOutcome::HideToTray =>
+            } if label == "main" =>
             {
                 api.prevent_close();
                 if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
+                    let _ = match lifecycle::on_close_request() {
+                        lifecycle::CloseOutcome::Minimize => w.minimize(),
+                        lifecycle::CloseOutcome::HideToTray => w.hide(),
+                    };
                 }
             }
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {

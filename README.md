@@ -12,7 +12,7 @@ Chromium browsers do not install updates silently from GitHub Releases. Chrome s
 
 ## Develop
 
-Requirements: Node.js 24 and Rust 1.94 or later.
+Requirements: Node.js 24 and Rust 1.94 or later. On Linux, also install the [Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/#linux). See [desktop compatibility and native QA](docs/desktop-compatibility.md) for browser setup and platform differences.
 
 ```sh
 npm ci
