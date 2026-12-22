@@ -10,7 +10,7 @@ describe('parseExtEvent', () => {
       lean_allowed: true,
       paused: false,
       grace_remaining_secs: 45,
-      tabs: [{ id: 1, windowId: 1, index: 0, url: 'https://a.com', title: 'A', host: 'a.com', status: 'complete', pinned: false, muted: false, audible: false, discarded: false, active: false, lastUseSec: 100, hasLink: true, protection: 'none' }],
+      tabs: [{ id: 1, windowId: 1, index: 0, url: 'https://a.com', title: 'A', host: 'a.com', status: 'complete', pinned: false, muted: false, audible: false, discarded: false, active: false, kept: false, lastUseSec: 100, hasLink: true, protection: 'none' }],
     });
     const parsed = parseExtEvent(raw);
     expect(parsed?.type).toBe('live_state');

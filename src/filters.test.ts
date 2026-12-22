@@ -7,7 +7,7 @@ const NOW = 1_700_000_000;
 function live(session: string, browser: string, tabs: Partial<{ id: number; windowId: number; index: number; url: string; host: string; title: string; protection: string }>[]): LiveStatePayload {
   return {
     type: 'live_state', connection_session_id: session, browser, lean_allowed: true, paused: false, grace_remaining_secs: 0,
-    tabs: tabs.map((t) => ({ id: t.id ?? 1, windowId: t.windowId ?? 1, index: t.index ?? 0, url: t.url ?? '', title: t.title ?? '', host: t.host ?? '', favIconUrl: undefined, status: 'complete', pinned: false, muted: false, audible: false, discarded: false, active: false, lastUseSec: null, hasLink: true, protection: (t.protection ?? 'none') as never })),
+    tabs: tabs.map((t) => ({ id: t.id ?? 1, windowId: t.windowId ?? 1, index: t.index ?? 0, url: t.url ?? '', title: t.title ?? '', host: t.host ?? '', favIconUrl: undefined, status: 'complete', pinned: false, muted: false, audible: false, discarded: false, active: false, kept: false, lastUseSec: null, hasLink: true, protection: (t.protection ?? 'none') as never })),
   };
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "tab-slimmer",
-  "description": "TabSlimmer — 精简标签桌面端（浏览存档 + 安全精简模式）",
+  "description": "TabSlimmer — 标签归档桌面端（浏览存档 + 自动归档）",
   "private": true,
   "version": "0.0.2",
   "type": "module",
@@ -19,6 +19,10 @@
     "morphdom": "^2.7.8"
   },
   "devDependencies": {
+    "@browser-logos/chrome": "^2.0.0",
+    "@browser-logos/chromium": "^2.0.1",
+    "@browser-logos/edge": "^2.0.7",
+    "@browser-logos/firefox": "^3.0.10",
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
     "typescript": "^5.9.3",

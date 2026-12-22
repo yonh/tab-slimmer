@@ -39,6 +39,7 @@ pub struct SnapshotTab {
     pub muted: bool,
     pub audible: bool,
     pub discarded: bool,
+    pub kept: bool,
     pub status: String,
     pub last_access_at: i64,
     /// 该标签是否其窗口的活动标签（精简模式：连接即知激活态，
@@ -260,6 +261,7 @@ fn parse_tab(v: &Value) -> Option<SnapshotTab> {
         muted: v.get("muted").and_then(Value::as_bool).unwrap_or(false),
         audible: v.get("audible").and_then(Value::as_bool).unwrap_or(false),
         discarded: v.get("discarded").and_then(Value::as_bool).unwrap_or(false),
+        kept: v.get("kept").and_then(Value::as_bool).unwrap_or(false),
         status: v
             .get("status")
             .and_then(Value::as_str)

@@ -143,10 +143,23 @@ export function groupLiveTabs(connections: Record<string, LiveStatePayload>): { 
   return out;
 }
 
-/** 当前标签按已识别的浏览器产品筛选；空字符串保留全部连接。 */
+/** 当前标签按浏览器和标题/网址/域名筛选，并移除没有匹配项的窗口与连接。 */
 export function filterLiveGroups(
   groups: ReturnType<typeof groupLiveTabs>,
   browser: LiveBrowserProduct | '',
+  query = '',
 ): ReturnType<typeof groupLiveTabs> {
-  return browser ? groups.filter((group) => group.browser === browser) : groups;
+  const q = query.trim().toLowerCase();
+  const filtered: ReturnType<typeof groupLiveTabs> = [];
+  for (const group of groups) {
+    if (browser && group.browser !== browser) continue;
+    const windows = group.windows.map((window) => ({
+      ...window,
+      tabs: q
+        ? window.tabs.filter((tab) => `${tab.title} ${tab.url} ${tab.host}`.toLowerCase().includes(q))
+        : window.tabs,
+    })).filter((window) => window.tabs.length > 0);
+    if (windows.length > 0) filtered.push({ ...group, windows });
+  }
+  return filtered;
 }

@@ -34,7 +34,7 @@ export default defineBackground({
   // Firefox MV2 事件页空闲即挂起会回收桌面桥 WS；桥接需要常驻后台页
   persistent: { firefox: true },
   main() {
-    const DB = { TABS: 'tabs', STATS: 'stats', SETTINGS: 'settings' } as const;
+    const DB = { TABS: 'tabs', STATS: 'stats', SETTINGS: 'settings', KEPT_TAB_IDS: 'keptTabIds' } as const;
 
   const DEFAULT_SETTINGS: Settings = {
     topN: 10,
@@ -48,6 +48,11 @@ export default defineBackground({
   // ---------------- 内存模型 ----------------
   let tabsByWindow = new Map<number, TabSnapshot[]>(); // windowId -> tab[]（按 index 排序）
   let tabIndex = new Map<number, TabSnapshot>(); // tabId -> tab
+  // storage.session keeps tab-scoped locks through MV3 worker suspension without
+  // retaining stale browser tab IDs across a full browser restart.
+  let keptTabIds = new Set<number>();
+  let keptTabsPersistQueue: Promise<void> = Promise.resolve();
+  let keptStateReady = false;
   let stats: StatsDoc = { byHost: {}, total: { activeMs: 0, visits: 0 } };
   let settings: Settings = {
     ...DEFAULT_SETTINGS,
@@ -101,6 +106,7 @@ export default defineBackground({
       pinned: !!t.pinned,
       active: !!t.active,
       discarded: !!t.discarded,
+      kept: Number.isInteger(t.id) && keptTabIds.has(t.id),
       url: t.url || '',
       title: t.title || t.url || '(无标题)',
       favIconUrl: t.favIconUrl || '',
@@ -180,6 +186,15 @@ export default defineBackground({
     if (!readyPromise) {
       readyPromise = (async () => {
         const stored = await browser.storage.local.get([DB.STATS, DB.SETTINGS]);
+        const sessionStorage = (browser.storage as any).session;
+        if (sessionStorage?.get && sessionStorage?.set) {
+          const keptStored = await sessionStorage.get(DB.KEPT_TAB_IDS);
+          const ids = Array.isArray(keptStored?.[DB.KEPT_TAB_IDS]) ? keptStored[DB.KEPT_TAB_IDS] : [];
+          const openIds = new Set((await browser.tabs.query({})).map((tab) => tab.id).filter(Number.isInteger));
+          keptTabIds = new Set(ids.filter((id: unknown): id is number => Number.isInteger(id) && openIds.has(id as number)));
+          if (keptTabIds.size !== ids.length) await sessionStorage.set({ [DB.KEPT_TAB_IDS]: [...keptTabIds] });
+        }
+        keptStateReady = true;
         stats = normalizeStats(stored[DB.STATS]);
         const s = (stored[DB.SETTINGS] || {}) as Partial<Settings>;
         settings = {
@@ -195,6 +210,14 @@ export default defineBackground({
       });
     }
     return readyPromise;
+  }
+
+  function persistKeptTabIds(): Promise<void> {
+    const sessionStorage = (browser.storage as any).session;
+    if (!sessionStorage?.set) return Promise.reject(new Error('tab lock session storage unavailable'));
+    const ids = [...keptTabIds];
+    keptTabsPersistQueue = keptTabsPersistQueue.catch(() => undefined).then(() => sessionStorage.set({ [DB.KEPT_TAB_IDS]: ids }));
+    return keptTabsPersistQueue;
   }
 
   /** 全量查询浏览器标签并补 tab group 元数据，按 tabs.query 原顺序返回 */
@@ -428,10 +451,15 @@ export default defineBackground({
     },
   );
 
-  addListener(browser.tabs.onRemoved, (tabId: number, info: { windowId: number }) => {
+  addListener(browser.tabs.onRemoved, async (tabId: number, info: { windowId: number }) => {
+    await ensureReady();
+    if (keptTabIds.delete(tabId)) {
+      try { await persistKeptTabIds(); }
+      catch (error) { console.error('[vertical-tabs] failed to clear tab lock', error); }
+    }
     if (segment && segment.tabId === tabId) endSegment();
     pushDesktopEvent({ type: 'tab_closed', tabId, windowId: info.windowId });
-    return scheduleSync();
+    await scheduleSync();
   });
 
   addListener((browser.tabs as any).onCreated, (t: { id?: number }) => {
@@ -446,10 +474,16 @@ export default defineBackground({
       return p;
     });
   }
-  addListener((browser.tabs as any).onReplaced, (addedTabId: number, removedTabId: number) => {
+  addListener((browser.tabs as any).onReplaced, async (addedTabId: number, removedTabId: number) => {
+    await ensureReady();
     // 被替换的旧 tabId 就此消失：不发 tab_closed 会成为桌面端投影里的幽灵标签
     if (typeof removedTabId === 'number') {
       const gone = tabIndex.get(removedTabId);
+      if (keptTabIds.delete(removedTabId)) {
+        keptTabIds.add(addedTabId);
+        try { await persistKeptTabIds(); }
+        catch (error) { console.error('[vertical-tabs] failed to move tab lock', error); }
+      }
       pushDesktopEvent({ type: 'tab_closed', tabId: removedTabId, windowId: gone?.windowId ?? -1 });
     }
     const p = scheduleSync();
@@ -725,6 +759,7 @@ export default defineBackground({
           status: t.status,
           lastAccessAt: t.lastAccessAt,
           active: t.active,
+          kept: t.kept,
         });
       }
     });
@@ -804,6 +839,7 @@ export default defineBackground({
 
   /** 重新查询当前全部标签，发送一整份快照（begin → chunk×N → end）。 */
   async function sendDesktopSnapshot(ws: WebSocket) {
+    await ensureReady();
     const tabs = await queryEnrichedTabs();
     if (ws !== desktopWs || ws.readyState !== WebSocket.OPEN) return;
     const frames = serializeSnapshotMessages(
@@ -977,6 +1013,27 @@ export default defineBackground({
         return { ok: true };
       }
 
+      case 'set-tab-kept': {
+        const tabId = Number(msg.tabId);
+        if (!Number.isInteger(tabId) || typeof msg.kept !== 'boolean') return { ok: false, error: 'invalid keep request' };
+        if (!keptStateReady) return { ok: false, error: 'tab lock state unavailable' };
+        const tab = await browser.tabs.get(tabId).catch(() => null);
+        if (!tab) return { ok: false, error: 'tab not found' };
+        const sessionStorage = (browser.storage as any).session;
+        if (!sessionStorage?.set) return { ok: false, error: 'tab lock storage unavailable' };
+        const wasKept = keptTabIds.has(tabId);
+        if (msg.kept) keptTabIds.add(tabId); else keptTabIds.delete(tabId);
+        try {
+          await persistKeptTabIds();
+        } catch (error) {
+          if (wasKept) keptTabIds.add(tabId); else keptTabIds.delete(tabId);
+          return { ok: false, error: String(error) };
+        }
+        await scheduleSync();
+        pushTabUpsert(tabId);
+        return { ok: true, kept: msg.kept };
+      }
+
       case 'autoclose-close-tab': {
         const tabId = Number(msg.tabId);
         // 自动关闭命令的最后一道防线：执行瞬间以浏览器真相复核，宁可放过不可错关。
@@ -994,8 +1051,10 @@ export default defineBackground({
           // 代次+连接活性守卫：断线后排队任务全部作废——连接语义已死，
           // 新会话的重发快照会重新裁决（codex 中 #1 / agy round5 #3）
           if (!connAlive()) return { ok: false, error: 'connection generation stale' };
+          if (!keptStateReady) return { ok: false, error: 'tab lock state unavailable' };
           const t = await browser.tabs.get(tabId).catch(() => null);
           if (!t) return { ok: false, error: 'tab not found' };
+          if (keptTabIds.has(tabId)) return { ok: false, error: 'kept tab protected' };
           if (t.active) return { ok: false, error: 'active tab protected' };
           if (t.pinned) return { ok: false, error: 'pinned tab protected' };
           if (t.audible && !(t as any).mutedInfo?.muted) return { ok: false, error: 'audible tab protected' };
@@ -1020,6 +1079,8 @@ export default defineBackground({
           const siblings = await browser.tabs.query({ windowId: t.windowId });
           if (siblings.length <= 1) return { ok: false, error: 'last tab in window protected' };
           if (!connAlive()) return { ok: false, error: 'connection generation stale' };
+          if (!keptStateReady) return { ok: false, error: 'tab lock state unavailable' };
+          if (keptTabIds.has(tabId)) return { ok: false, error: 'kept tab protected' };
           await browser.tabs.remove(tabId);
           return { ok: true };
         });

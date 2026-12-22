@@ -67,6 +67,7 @@ const up = (tabId: number) => ({
   muted: false,
   audible: false,
   discarded: false,
+  kept: false,
   status: 'complete',
   lastAccessAt: 0,
 });

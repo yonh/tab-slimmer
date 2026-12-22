@@ -99,6 +99,7 @@ pub struct EventTab {
     pub muted: bool,
     pub audible: bool,
     pub discarded: bool,
+    pub kept: bool,
     pub status: String,
     pub last_access_at: i64,
     /// 该标签是否其窗口当前活动标签（codex 审查 #5b：投影须能由 upsert
@@ -277,6 +278,7 @@ fn parse_event(e: &Value) -> Option<TabEvent> {
                 muted: e.get("muted").and_then(Value::as_bool).unwrap_or(false),
                 audible: e.get("audible").and_then(Value::as_bool).unwrap_or(false),
                 discarded: e.get("discarded").and_then(Value::as_bool).unwrap_or(false),
+                kept: e.get("kept").and_then(Value::as_bool).unwrap_or(false),
                 status: e
                     .get("status")
                     .and_then(Value::as_str)

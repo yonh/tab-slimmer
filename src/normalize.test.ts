@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseHostList, normalizeHosts, formatHostList, normalizeAllowedBrowsers, normalizeAutoclose,
-  normalizeAutoclosePatch, parseAfterSecondsInput, clampAfterSeconds, formatDuration,
+  normalizeAutoclosePatch, clampAfterSeconds, formatDuration,
 } from './normalize';
 
 describe('parseHostList', () => {
@@ -40,12 +40,6 @@ describe('after_seconds', () => {
     expect(clampAfterSeconds(99999)).toBe(3600);
     expect(clampAfterSeconds('nan')).toBe(300);
     expect(clampAfterSeconds(120)).toBe(120);
-  });
-  it('validates custom input', () => {
-    expect(parseAfterSecondsInput('120')).toEqual({ ok: true, seconds: 120 });
-    expect(parseAfterSecondsInput('59').ok).toBe(false);
-    expect(parseAfterSecondsInput('3601').ok).toBe(false);
-    expect(parseAfterSecondsInput('abc').ok).toBe(false);
   });
   it('formats duration', () => {
     expect(formatDuration(300)).toBe('5 分钟');

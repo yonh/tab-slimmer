@@ -14,6 +14,7 @@ pub struct TabDisplay {
     pub muted: bool,
     pub audible: bool,
     pub discarded: bool,
+    pub kept: bool,
     pub status: String,
     pub last_access_at: i64,
 }
@@ -27,6 +28,7 @@ impl Default for TabDisplay {
             muted: false,
             audible: false,
             discarded: false,
+            kept: false,
             status: "complete".into(),
             last_access_at: 0,
         }
@@ -42,6 +44,7 @@ impl From<&EventTab> for TabDisplay {
             muted: t.muted,
             audible: t.audible,
             discarded: t.discarded,
+            kept: t.kept,
             status: t.status.clone(),
             last_access_at: t.last_access_at,
         }
@@ -57,6 +60,7 @@ impl From<&crate::snapshot::SnapshotTab> for TabDisplay {
             muted: t.muted,
             audible: t.audible,
             discarded: t.discarded,
+            kept: t.kept,
             status: t.status.clone(),
             last_access_at: t.last_access_at,
         }
@@ -244,7 +248,7 @@ impl ConnProjector {
             {
                 continue;
             }
-            if tab.display.pinned || (tab.display.audible && !tab.display.muted) {
+            if tab.display.kept || tab.display.pinned || (tab.display.audible && !tab.display.muted) {
                 continue;
             }
             if tab.link_id.is_none()
@@ -283,7 +287,7 @@ impl ConnProjector {
                 let is_excluded=excluded.iter().any(|e|crate::excluded_hosts::host_matches(&t.host,e));
                 let protected_whitelist=crate::autoclose::host_in_whitelist(&t.host,whitelist);
                 let protection=if active{"active"}else if freshest.get(&t.window_id)==Some(*id){"window_freshest"}else if t.display.pinned{"pinned"}else if t.display.audible&&!t.display.muted{"audible"}else if !(t.url.starts_with("http://")||t.url.starts_with("https://")){"non_http"}else if is_excluded{"excluded"}else if t.link_id.is_none(){"no_record"}else if protected_whitelist{"whitelisted"}else if !self.last_use.contains_key(id){"unknown_use"}else{"none"};
-                serde_json::json!({"id":id,"windowId":t.window_id,"index":t.display.index,"url":t.url,"title":t.title,"host":t.host,"status":t.display.status,"pinned":t.display.pinned,"muted":t.display.muted,"audible":t.display.audible,"discarded":t.display.discarded,"active":active,"lastAccessAt":t.display.last_access_at,"lastUseSec":self.last_use.get(id),"hasLink":t.link_id.is_some()&&!is_excluded,"protection":protection})
+                serde_json::json!({"id":id,"windowId":t.window_id,"index":t.display.index,"url":t.url,"title":t.title,"host":t.host,"status":t.display.status,"pinned":t.display.pinned,"muted":t.display.muted,"audible":t.display.audible,"discarded":t.display.discarded,"active":active,"kept":t.display.kept,"lastAccessAt":t.display.last_access_at,"lastUseSec":self.last_use.get(id),"hasLink":t.link_id.is_some()&&!is_excluded,"protection":protection})
             }).collect::<Vec<_>>()
         })
     }

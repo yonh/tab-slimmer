@@ -32,6 +32,7 @@ export interface SnapshotTabSource {
   muted?: boolean;
   audible?: boolean;
   discarded?: boolean;
+  kept?: boolean;
   status?: string;
   lastAccessAt?: number;
   active?: boolean;
@@ -52,6 +53,7 @@ export interface SnapshotTab {
   muted: boolean;
   audible: boolean;
   discarded: boolean;
+  kept: boolean;
   status: string;
   lastAccessAt: number;
   /** 该标签是否其窗口的活动标签：桌面端据此在连接即知激活态，
@@ -90,6 +92,7 @@ function toSnapshotTab(t: SnapshotTabSource): SnapshotTab {
     muted: !!t.muted,
     audible: !!t.audible,
     discarded: !!t.discarded,
+    kept: !!t.kept,
     status: t.status ?? 'complete',
     // Chromium lastAccessed 是带小数的 double——不取整则 serde_json 按浮点解析，
     // 桌面端 as_i64 静默归零，几乎全部使用证据丢失（精简模式审查 #2）

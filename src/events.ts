@@ -40,7 +40,9 @@ export function parseExtEvent(raw: unknown): ExtEventPayload | null {
   if (!obj || typeof obj !== 'object') return null;
   const o = obj as Record<string, unknown>;
   if (o.type === 'live_state' && typeof o.connection_session_id === 'string' && Array.isArray(o.tabs)) {
-    const tabs: LiveTab[] = (o.tabs as LiveTab[]).filter((t) => t && typeof t.id === 'number');
+    const tabs: LiveTab[] = (o.tabs as LiveTab[])
+      .filter((t) => t && typeof t.id === 'number')
+      .map((t) => ({ ...t, kept: t.kept === true }));
     return {
       type: 'live_state',
       connection_session_id: o.connection_session_id,

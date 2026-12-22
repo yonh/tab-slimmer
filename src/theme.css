@@ -1,5 +1,6 @@
 /* theme.css — 深浅色自适应令牌（沿用 vertical-tabs-client/src/theme.css） */
 :root {
+  color-scheme: dark;
   --bg: #1e1f26;
   --bg-2: #262833;
   --bg-hover: #323440;
@@ -20,6 +21,7 @@
 }
 @media (prefers-color-scheme: light) {
   :root {
+    color-scheme: light;
     --bg: #f7f8fa;
     --bg-2: #ffffff;
     --bg-hover: #eceef4;

@@ -104,6 +104,7 @@ export interface LiveTab {
   audible: boolean;
   discarded: boolean;
   active: boolean;
+  kept: boolean;
   lastAccessAt?: number;
   lastUseSec: number | null;
   hasLink: boolean;

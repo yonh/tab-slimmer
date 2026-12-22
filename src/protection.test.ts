@@ -43,23 +43,23 @@ describe('countdownState', () => {
     const st = countdownState({ protection: 'none', lastUseSec: 700 }, conn, 300, 800);
     expect(st.kind).toBe('countdown');
     expect(st.kind === 'countdown' ? st.countdown : -1).toBe(200);
-    expect(st.text).toBe('约 3 分 20 秒后可精简');
+    expect(st.text).toBe('约 3 分 20 秒后自动归档');
   });
   it('countdown under a minute', () => {
     const st = countdownState({ protection: 'none', lastUseSec: 750 }, conn, 300, 1000);
     expect(st.kind === 'countdown' ? st.countdown : -1).toBe(50);
-    expect(st.text).toBe('约 50 秒后可精简');
+    expect(st.text).toBe('约 50 秒后自动归档');
   });
   it('elapsed beyond threshold → ready', () => {
     const st = countdownState({ protection: 'none', lastUseSec: 500 }, conn, 300, 1000);
     expect(st.kind).toBe('countdown');
     expect(st.kind === 'countdown' && st.countdown).toBe(0);
-    expect(st.text).toContain('即将精简');
+    expect(st.text).toContain('已达到闲置时限');
   });
   it('seconds-only text', () => {
     const st = countdownState({ protection: 'none', lastUseSec: 720 }, conn, 300, 1000);
     expect(st.kind === 'countdown' ? st.countdown : -1).toBe(20);
-    expect(st.text).toBe('约 20 秒后可精简');
+    expect(st.text).toBe('约 20 秒后自动归档');
   });
   it('unknown lastUse falls back to protected', () => {
     const st = countdownState({ protection: 'none', lastUseSec: null }, conn, 300, 1000);

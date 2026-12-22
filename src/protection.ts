@@ -1,4 +1,4 @@
-/** protection.ts — 保护徽标文案与「约 X 后可精简」倒计时计算 */
+/** protection.ts — 保护徽标文案与自动归档倒计时计算 */
 import type { TabProtection, LiveStatePayload } from './types';
 
 export const PROTECTION_LABEL: Record<TabProtection, string> = {
@@ -11,7 +11,7 @@ export const PROTECTION_LABEL: Record<TabProtection, string> = {
   excluded: '排除',
   whitelisted: '白名单',
   unknown_use: '证据未知',
-  none: '可精简',
+  none: '可自动归档',
 };
 
 export interface ProtectionBadge {
@@ -32,7 +32,7 @@ export const PROTECTION_META: Record<TabProtection, { tone: ProtectionBadge['ton
   excluded: { tone: 'excluded', title: '隐私排除站点：不入库、不自动关闭' },
   whitelisted: { tone: 'muted', title: '站点白名单：永不自动关闭' },
   unknown_use: { tone: 'muted', title: '使用证据未知：保守起见不自动关闭' },
-  none: { tone: 'none', title: '无保护，满足条件后会被精简' },
+  none: { tone: 'none', title: '无保护，达到闲置时限后会自动归档并关闭' },
 };
 
 export function protectionBadge(p: TabProtection | null | undefined): ProtectionBadge {
@@ -58,8 +58,8 @@ export type CountdownState =
  * 计算标签的倒计时状态：
  * - 有 protection（非 none）→ 仅展示徽标
  * - protection === 'none' 且 lean_allowed && !paused && grace_remaining_secs === 0：
- *   倒计时 = max(0, after_seconds - 自上次使用起经过秒数)；已经过 ≥ after_seconds 即「等待精简」
- * - 否则如实说明原因（未开启精简 / 浏览器未授权 / 已暂停 / 连接宽限期）
+ *   倒计时 = max(0, after_seconds - 自上次使用起经过秒数)；已经过 ≥ after_seconds 即等待自动归档
+ * - 否则如实说明原因（未开启自动归档 / 浏览器未授权 / 已暂停 / 连接保护期）
  */
 export function countdownState(
   tab: { protection: TabProtection; lastUseSec: number | null },
@@ -68,20 +68,20 @@ export function countdownState(
   nowSec: number,
 ): CountdownState {
   if (tab.protection !== 'none') return { kind: 'protected', text: PROTECTION_LABEL[tab.protection] ?? PROTECTION_LABEL.unknown_use };
-  if (!conn.enabled) return { kind: 'closed_mode', text: '精简模式已关闭' };
+  if (!conn.enabled) return { kind: 'closed_mode', text: '自动归档已关闭' };
   if (!conn.lean_allowed) return { kind: 'not_allowed', text: '当前浏览器未授权' };
-  if (conn.paused) return { kind: 'paused', text: '已暂停精简' };
+  if (conn.paused) return { kind: 'paused', text: '自动归档已暂停' };
   const grace = Math.max(0, Math.floor(conn.grace_remaining_secs || 0));
-  if (grace > 0) return { kind: 'grace', text: `连接宽限期剩余 ${grace} 秒`, countdown: grace };
+  if (grace > 0) return { kind: 'grace', text: `连接保护期剩余 ${grace} 秒`, countdown: grace };
   if (tab.lastUseSec === null || !Number.isFinite(tab.lastUseSec)) {
     return { kind: 'protected', text: PROTECTION_LABEL.unknown_use };
   }
   const elapsed = Math.max(0, nowSec - tab.lastUseSec);
   const remaining = Math.max(0, Math.floor(afterSeconds - elapsed));
-  if (remaining <= 0) return { kind: 'countdown', text: '即将精简，等待扫描', countdown: 0 };
+  if (remaining <= 0) return { kind: 'countdown', text: '已达到闲置时限，等待自动归档', countdown: 0 };
   const mins = Math.floor(remaining / 60);
   const secs = remaining % 60;
-  const text = mins > 0 ? `约 ${mins} 分 ${secs.toString().padStart(2, '0')} 秒后可精简` : `约 ${secs} 秒后可精简`;
+  const text = mins > 0 ? `约 ${mins} 分 ${secs.toString().padStart(2, '0')} 秒后自动归档` : `约 ${secs} 秒后自动归档`;
   return { kind: 'countdown', text, countdown: remaining };
 }
 

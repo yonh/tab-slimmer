@@ -7,8 +7,12 @@ import { fmtTimeShort, relativeTime } from './format';
 import { rowActionFor, groupLiveTabs, filterLiveGroups, TIME_RANGES, preferredOpenTarget } from './filters';
 import { protectionBadge, countdownState, summarizeOnline } from './protection';
 import { LINK_STATUS_TEXT, LINK_STATUS_TITLE } from './connection';
-import { formatDuration, AUTOCLOSE_PRESETS, parseAfterSecondsInput } from './normalize';
+import { formatDuration, AUTOCLOSE_PRESETS } from './normalize';
 import { renderIcon } from './icons';
+import chromeLogo from '@browser-logos/chrome/chrome.svg';
+import chromiumLogo from '@browser-logos/chromium/chromium.svg';
+import edgeLogo from '@browser-logos/edge/edge.svg';
+import firefoxLogo from '@browser-logos/firefox/firefox.svg';
 
 export function esc(s: unknown): string { return escapeHtml(s == null ? '' : String(s)); }
 
@@ -24,6 +28,16 @@ export function browserLetter(id: string): string {
 }
 export function browserCss(id: string): string {
   return ['chrome', 'chromium', 'edge', 'firefox'].includes(id) ? 'b-' + (id === 'chromium' ? 'chrome' : id) : 'b-unknown';
+}
+
+export function renderBrowserMark(id: string): string {
+  const logo = id === 'chrome' ? chromeLogo
+    : id === 'chromium' ? chromiumLogo
+    : id === 'edge' ? edgeLogo
+    : id === 'firefox' ? firefoxLogo
+    : null;
+  if (!logo) return renderIcon('browser', 14);
+  return '<img class="browser-mark" src="' + logo + '" alt="" aria-hidden="true" />';
 }
 
 // ---------------- 顶部栏 ----------------
@@ -54,8 +68,8 @@ export function isEnabledSwitchDisabled(s: AppState): boolean {
 export function enabledSwitchTitle(s: AppState): string {
   if (!s.tauri) return '请在桌面端中运行';
   if (s.acLoadState === 'error') return '设置读取失败，请先重试';
-  if (!s.ac.enabled && s.ac.allowed_browsers.length === 0) return '请先勾选至少一个授权浏览器，才能开启精简模式';
-  return s.ac.enabled ? '点击关闭精简模式' : '点击开启精简模式';
+  if (!s.ac.enabled && s.ac.allowed_browsers.length === 0) return '请先勾选至少一个授权浏览器，才能开启自动归档';
+  return s.ac.enabled ? '点击关闭自动归档' : '点击开启自动归档';
 }
 
 export function renderControlbar(s: AppState): string {
@@ -64,24 +78,18 @@ export function renderControlbar(s: AppState): string {
   const paused = s.ac.paused_until * 1000 > Date.now();
   const swDisabled = isEnabledSwitchDisabled(s);
 
-  let html = '<section class="controlbar' + (disabled ? ' disabled' : '') + '" aria-label="精简模式控制条">';
+  let html = '<section class="controlbar' + (disabled ? ' disabled' : '') + '" aria-label="自动归档控制条">';
   html += '<label class="switch' + (swDisabled ? ' disabled' : '') + '" title="' + esc(enabledSwitchTitle(s)) + '">' +
     '<input type="checkbox" role="switch" data-act="toggle-enabled"' + (s.ac.enabled ? ' checked' : '') + (swDisabled ? ' disabled' : '') + ' />' +
-    '<span class="track"></span><span>精简模式</span></label>';
+    '<span class="track"></span><span>自动归档</span></label>';
 
   // 闲置预设
-  const isPreset = AUTOCLOSE_PRESETS.includes(s.ac.after_seconds);
   html += '<div class="controlgroup" role="group" aria-label="闲置阈值"><span class="label">闲置</span><div class="seg">';
   for (const secs of AUTOCLOSE_PRESETS) {
     const active = s.ac.after_seconds === secs;
     html += '<button type="button" class="' + (active ? 'active' : '') + '" data-act="preset" data-secs="' + secs + '"' + (acDisabled ? ' disabled' : '') + '>' + esc(formatDuration(secs)).replace(' ', '') + '</button>';
   }
   html += '</div>';
-  // 自定义秒数：始终可编辑，输入合法则回显；非预设值时直接展示当前自定义值
-  html += '<span class="custom-secs"><input type="number" min="60" max="3600" step="1" data-input="custom-secs" aria-label="自定义闲置秒数" placeholder="60–3600" value="' + (isPreset ? '' : esc(s.ac.after_seconds)) + '"' + (acDisabled ? ' disabled' : '') + ' /><span class="unit">秒</span></span>';
-  if (!isPreset && s.ac.after_seconds > 0) {
-    html += '<span class="badge accent" title="当前自定义阈值">' + esc(formatDuration(s.ac.after_seconds)) + '</span>';
-  }
   html += '</div>';
 
   // 浏览器授权
@@ -99,27 +107,17 @@ export function renderControlbar(s: AppState): string {
     '<button type="button" class="pause-btn" data-act="resume"' + (acDisabled || !paused ? ' disabled' : '') + '>恢复</button>' +
     '</div>';
 
-  html += renderStatsLine(s, paused);
+  if (paused) {
+    const left = Math.max(0, Math.ceil((s.ac.paused_until * 1000 - Date.now()) / 1000));
+    html += '<span class="paused-badge">已暂停 · 剩余 ' + esc(formatRemaining(left)) + '</span>';
+  }
 
   if (s.acLoadState === 'error') {
-    html += '<span class="error-inline">' + renderIcon('error', 12) + '精简设置读取失败：' + esc(s.acError) + '</span>' +
+    html += '<span class="error-inline">' + renderIcon('error', 12) + '自动归档设置读取失败：' + esc(s.acError) + '</span>' +
       '<button type="button" class="btn small" data-act="retry-autoclose"' + (disabled ? ' disabled' : '') + '>' + renderIcon('refresh', 12) + '重试</button>';
   }
   html += '</section>';
   return html;
-}
-
-export function renderStatsLine(s: AppState, paused: boolean): string {
-  const online = summarizeOnline(s.connections).tabs;
-  const total = s.archiveStats ? s.archiveStats.total_links : 0;
-  const today = s.archiveStats ? s.archiveStats.today_autoclosed : 0;
-  let html = '<span class="stats-line" role="status" data-stats>';
-  if (paused) {
-    const left = Math.max(0, Math.ceil((s.ac.paused_until * 1000 - Date.now()) / 1000));
-    html += '<span class="paused-badge">已暂停 · 剩余 ' + esc(formatRemaining(left)) + '</span> · ';
-  }
-  html += '在线 <b>' + esc(online) + '</b> 个标签 · 存档 <b>' + esc(total) + '</b> 条 · 今日已关 <b>' + esc(today) + '</b>';
-  return html + '</span>';
 }
 
 export function formatRemaining(sec: number): string {
@@ -131,11 +129,10 @@ export function formatRemaining(sec: number): string {
 // ---------------- Tabs 导航 ----------------
 export function renderTabsBar(s: AppState): string {
   const online = summarizeOnline(s.connections).tabs;
-  const today = s.archiveStats ? s.archiveStats.today_autoclosed : 0;
   const items: { id: AppState['tab']; label: string; icon: string; count: string }[] = [
-    { id: 'archive', label: '浏览存档', icon: 'archive', count: s.archiveLinks.length ? String(s.archiveLinks.length) : '' },
-    { id: 'log', label: '自动关闭日志', icon: 'history', count: String(today) },
     { id: 'live', label: '当前标签', icon: 'tabs', count: String(online) },
+    { id: 'archive', label: '浏览存档', icon: 'archive', count: s.archiveLinks.length ? String(s.archiveLinks.length) : '' },
+    { id: 'log', label: '自动关闭日志', icon: 'history', count: '' },
   ];
   let html = '<nav class="tabs" role="tablist" aria-label="视图">';
   for (const it of items) {
@@ -220,16 +217,24 @@ export function renderRowAction(action: ReturnType<typeof rowActionFor>, link: P
 export function renderLogList(s: AppState): string {
   if (!s.tauri) return renderNonTauri(hint('自动关闭日志'));
   const nowSec = Math.floor(Date.now() / 1000);
-  let html = '<div class="summary-bar"><span>今日自动关闭 <b>' + esc(s.summary ? s.summary.today_count : (s.archiveStats ? s.archiveStats.today_autoclosed : 0)) + '</b> 个</span>' +
+  let html = '<div class="toolbar">' +
+    '<label class="search-box">' + renderIcon('search', 13) +
+    '<input type="search" data-input="log-query" placeholder="搜索标题、域名或网址" aria-label="搜索自动关闭日志" value="' + esc(s.logQuery) + '" /></label>' +
     '<span class="grow"></span><button type="button" class="btn-ghost small" data-act="reload-summary" title="刷新日志">' + renderIcon('refresh', 12) + '刷新</button></div>';
   html += '<div class="list" data-list="log">';
+  const query = s.logQuery.trim().toLocaleLowerCase();
+  const entries = (s.summary?.recent ?? []).filter((entry) =>
+    !query || [entry.title, entry.url, entry.host, browserLabel(entry.browser)].some((value) => value.toLocaleLowerCase().includes(query)),
+  );
   if (s.summaryError) {
     html += '<div class="empty"><strong>' + renderIcon('error', 15) + '日志加载失败</strong>' + esc(s.summaryError) +
       '<div class="row-actions" style="justify-content:center;margin-top:8px"><button type="button" class="btn small" data-act="reload-summary">' + renderIcon('refresh', 12) + '重试</button></div></div>';
   } else if (!s.summary || s.summary.recent.length === 0) {
-    html += '<div class="empty"><strong>还没有自动关闭记录</strong>开启精简模式并授权浏览器后，被安全精简的标签会记录在这里。</div>';
+    html += '<div class="empty"><strong>还没有自动关闭记录</strong>开启自动归档并授权浏览器后，被自动关闭的标签会记录在这里。</div>';
+  } else if (entries.length === 0) {
+    html += '<div class="empty"><strong>没有匹配的关闭记录</strong>试试其他标题、域名或网址。</div>';
   } else {
-    for (const entry of s.summary.recent) html += renderLogRow(entry, nowSec);
+    for (const entry of entries) html += renderLogRow(entry, nowSec);
   }
   html += '</div>';
   return html;
@@ -240,7 +245,7 @@ export function renderLogRow(e: AutocloseLogEntry, nowSec: number): string {
   const target = preferredOpenTarget([e.browser]);
   const title = e.title || e.url || '(无标题)';
   return '<div class="row-item">' +
-    '<span class="row-icon ' + browserCss(e.browser) + '" title="' + esc(browserLabel(e.browser)) + '">' + esc(browserLetter(e.browser)) + '</span>' +
+    '<span class="row-icon ' + browserCss(e.browser) + '" title="' + esc(browserLabel(e.browser)) + '">' + renderBrowserMark(e.browser) + '</span>' +
     '<div class="row-main"><div class="row-title ellipsis" title="' + esc(title) + '">' + esc(title) + '</div>' +
     '<div class="row-sub"><span class="ellipsis" style="max-width:45%" title="' + esc(e.host) + '">' + renderIcon('globe', 11) + ' ' + esc(e.host || '—') + '</span>' +
     '<span class="dot">' + esc(browserLabel(e.browser)) + '</span>' +
@@ -255,14 +260,14 @@ export function renderLiveList(s: AppState): string {
   const allGroups = groupLiveTabs(s.connections);
   if (allGroups.length === 0) {
     return '<div class="list" data-list="live"><div class="empty"><strong>当前没有在线浏览器连接</strong>' +
-      '请在浏览器中加载 TabSlimmer 扩展并打开标签页，这里会实时展示每个标签的保护状态与可精简倒计时。' +
+      '请在浏览器中加载 TabSlimmer 扩展并打开标签页，这里会实时展示每个标签的保护状态与自动归档倒计时。' +
       '<div class="row-actions" style="justify-content:center;margin-top:8px"><button type="button" class="btn small" data-act="open-guide">' + renderIcon('info', 12) + '查看安装引导</button></div></div></div>';
   }
-  const groups = filterLiveGroups(allGroups, s.liveBrowserFilter);
+  const groups = filterLiveGroups(allGroups, s.liveBrowserFilter, s.liveQuery);
   const counts = new Map<string, number>();
   for (const group of allGroups) counts.set(group.browser, (counts.get(group.browser) ?? 0) + group.payload.tabs.length);
   const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
-  const visibleCount = s.liveBrowserFilter ? (counts.get(s.liveBrowserFilter) ?? 0) : total;
+  const visibleCount = groups.reduce((sum, group) => sum + group.windows.reduce((n, window) => n + window.tabs.length, 0), 0);
   const nowSec = Math.floor(Date.now() / 1000);
   let html = '<div class="live-toolbar"><nav class="seg live-browser-tabs" role="tablist" aria-label="按浏览器筛选当前标签">' +
     '<button type="button" role="tab" class="live-browser-tab' + (s.liveBrowserFilter === '' ? ' active' : '') + '" aria-selected="' + (s.liveBrowserFilter === '') + '" data-act="filter-live-browser" data-browser="">' + renderIcon('browser', 12) + '全部 (' + total + ')</button>';
@@ -271,25 +276,37 @@ export function renderLiveList(s: AppState): string {
   for (const browser of products) {
     const active = s.liveBrowserFilter === browser;
     html += '<button type="button" role="tab" class="live-browser-tab' + (active ? ' active' : '') + '" aria-selected="' + active + '" data-act="filter-live-browser" data-browser="' + browser + '">' +
-      renderIcon('browser', 12) + esc(LIVE_BROWSER_PRODUCT_LABEL[browser]) + ' (' + (counts.get(browser) ?? 0) + ')</button>';
+      renderBrowserMark(browser) + esc(LIVE_BROWSER_PRODUCT_LABEL[browser]) + ' (' + (counts.get(browser) ?? 0) + ')</button>';
   }
-  html += '</nav><span class="live-count">' + visibleCount + ' 个标签</span></div>';
+  html += '</nav><label class="search-box live-search">' + renderIcon('search', 13) +
+    '<input type="search" data-input="live-query" placeholder="搜索当前标签" aria-label="搜索当前标签" value="' + esc(s.liveQuery) + '" /></label></div>';
   const selectedBrowser = s.liveBrowserFilter ? LIVE_BROWSER_PRODUCT_LABEL[s.liveBrowserFilter] : '全部浏览器';
   html += '<div class="list" data-list="live" role="tabpanel" aria-label="' + esc(selectedBrowser) + '当前标签">';
   if (visibleCount === 0) {
-    html += s.liveBrowserFilter
+    html += s.liveQuery.trim()
+      ? '<div class="empty"><strong>没有匹配的标签</strong>试试其他标题、域名或网址。</div>'
+      : s.liveBrowserFilter
       ? '<div class="empty"><strong>该浏览器当前没有在线标签</strong>请选择其他浏览器，或切回“全部”。</div>'
       : '<div class="empty"><strong>当前没有在线标签</strong>浏览器连接仍在线，打开的标签会显示在这里。</div>';
   }
   if (s.acLoadState === 'error') {
-    html += '<div class="empty"><strong>' + renderIcon('error', 15) + '精简设置读取失败</strong>无法计算倒计时：' + esc(s.acError) + '</div>';
+    html += '<div class="empty"><strong>' + renderIcon('error', 15) + '自动归档设置读取失败</strong>无法计算倒计时：' + esc(s.acError) + '</div>';
   }
   for (const g of groups) {
-    html += '<div class="group-head" data-key="browser:' + esc(g.sessionId) + '">' + renderIcon('browser', 12) + esc(browserLabel(g.browser)) +
-      ' <span class="win">· ' + g.windows.length + ' 个窗口 · ' + g.payload.tabs.length + ' 个标签</span></div>';
+    const groupTabCount = g.windows.reduce((sum, window) => sum + window.tabs.length, 0);
+    html += '<div class="group-head" data-key="browser:' + esc(g.sessionId) + '">' + renderBrowserMark(g.browser) + esc(browserLabel(g.browser)) +
+      ' <span class="win">· ' + g.windows.length + ' 个窗口 · ' + groupTabCount + ' 个标签</span></div>';
     for (const w of g.windows) {
-      html += '<div class="group-head" data-key="window:' + esc(g.sessionId) + ':' + esc(w.windowId) + '" style="top:0"><span class="win">窗口 ' + esc(w.windowId) + '</span></div>';
-      for (const tab of w.tabs) html += renderLiveTabRow(g.sessionId, g.payload, tab, s, nowSec);
+      const windowKey = g.sessionId + ':' + w.windowId;
+      const collapsed = s.collapsedLiveWindows.includes(windowKey);
+      html += '<div class="group-head window-head" data-key="window:' + esc(windowKey) + '" style="top:0">' +
+        '<button type="button" class="window-toggle" data-act="toggle-live-window" data-session="' + esc(g.sessionId) + '" data-window-id="' + w.windowId + '" aria-expanded="' + !collapsed + '" title="' + (collapsed ? '展开窗口' : '折叠窗口') + '">' +
+        renderIcon(collapsed ? 'chevronRight' : 'chevronDown', 13) + '<span class="win">窗口 ' + esc(w.windowId) + ' · ' + w.tabs.length + ' 个标签</span></button></div>';
+      if (!collapsed) {
+        html += '<div class="window-tabs" data-key="window-tabs:' + esc(windowKey) + '">';
+        for (const tab of w.tabs) html += renderLiveTabRow(g.sessionId, g.payload, tab, s, nowSec);
+        html += '</div>';
+      }
     }
   }
   html += '</div>';
@@ -306,7 +323,11 @@ export function renderLiveTabRow(
   const b = protectionBadge(tab.protection);
   const title = tab.title || tab.url || '(无标题)';
   let statusBadge = '';
-  if (tab.protection === 'none') {
+  if (tab.kept) {
+    statusBadge = '<span class="badge accent" title="此标签已锁定保持，不会自动关闭">' + renderIcon('lock', 11) + ' 已保持</span>';
+  } else if (tab.active) {
+    statusBadge = '';
+  } else if (tab.protection === 'none') {
     const st = countdownState(tab, {
       lean_allowed: conn.lean_allowed,
       paused: conn.paused || s.ac.paused_until * 1000 > Date.now() || s.ac.enabled === false,
@@ -315,11 +336,12 @@ export function renderLiveTabRow(
     }, s.ac.after_seconds, nowSec);
     statusBadge = st.kind === 'countdown'
       ? '<span class="badge countdown" title="' + esc(st.text) + '">' + renderIcon('clock', 11) + ' ' + esc(st.text) + '</span>'
-      : '<span class="badge" title="如实说明为什么现在不会精简">' + esc(st.text) + '</span>';
+      : '<span class="badge" title="说明当前为什么不会自动归档">' + esc(st.text) + '</span>';
   } else {
     statusBadge = '<span class="badge ' + b.tone + '" title="' + esc(b.title) + '">' + esc(b.label) + '</span>';
   }
   let html = '<div class="row-item tab-item' + (tab.active ? ' current' : '') + '" data-key="tab:' + esc(sessionId) + ':' + esc(tab.id) + '">';
+  html += '<button type="button" class="btn small square-action keep-btn' + (tab.kept ? ' kept' : '') + '" data-act="toggle-keep-tab" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" aria-label="' + (tab.kept ? '取消保持此标签' : '保持此标签') + '" aria-pressed="' + tab.kept + '" title="' + (tab.kept ? '已保持，点击取消' : '保持此标签，不自动关闭') + '">' + renderIcon(tab.kept ? 'lock' : 'lockOpen', 13) + '</button>';
   html += '<div class="row-main"><div class="row-title ellipsis" title="' + esc(title) + '">' +
     (tab.pinned ? '<span class="pinned-mark" title="固定标签">' + renderIcon('pin', 11) + '</span>' : '') +
     (tab.active ? '<span class="badge ok" style="margin-right:4px">当前</span>' : '') +
@@ -329,7 +351,9 @@ export function renderLiveTabRow(
   if (tab.audible && !tab.muted) html += '<span class="badge audible">' + renderIcon('audible', 11) + ' 播放中</span>';
   if (tab.discarded) html += '<span class="badge">已休眠</span>';
   html += '</div></div>';
-  html += '<div class="row-action"><button type="button" class="btn small" data-act="locate" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" title="切换到此标签并聚焦浏览器窗口">' + renderIcon('locate', 12) + '切换</button></div>';
+  html += '<div class="row-action tab-actions">' +
+    '<button type="button" class="btn small square-action close-tab-btn" data-act="close-tab" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" aria-label="关闭此标签页" title="关闭此标签页">' + renderIcon('close', 13) + '</button>' +
+    '<button type="button" class="btn small" data-act="locate" data-session="' + esc(sessionId) + '" data-tab-id="' + esc(tab.id) + '" title="切换到此标签并聚焦浏览器窗口">' + renderIcon('locate', 12) + '切换</button></div>';
   return html + '</div>';
 }
 
@@ -414,9 +438,4 @@ export function renderGuideStatusText(status: AppState['linkStatus'], connection
   if (status === 'live') return '已连接 · 正在与 ' + connections + ' 个浏览器连接同步';
   if (status === 'interrupted') return '曾连接 · 当前已断开';
   return '从未连接 · 尚未检测到扩展';
-}
-
-export function parseCustomSecsError(input: string): string {
-  const res = parseAfterSecondsInput(input);
-  return res.ok ? '' : res.error;
 }

@@ -64,17 +64,6 @@ export function clampAfterSeconds(value: unknown): number {
   return Math.min(AFTER_SECONDS_MAX, Math.max(AFTER_SECONDS_MIN, secs));
 }
 
-/** 校验自定义秒数输入：非法/越界返回 null（调用方据此报错） */
-export function parseAfterSecondsInput(input: string): { ok: true; seconds: number } | { ok: false; error: string } {
-  const t = String(input).trim();
-  if (!/^\d+$/.test(t)) return { ok: false, error: '请输入整数秒数' };
-  const n = Number(t);
-  if (!Number.isFinite(n) || n < AFTER_SECONDS_MIN || n > AFTER_SECONDS_MAX) {
-    return { ok: false, error: `请输入 ${AFTER_SECONDS_MIN}–${AFTER_SECONDS_MAX} 秒之间的整数` };
-  }
-  return { ok: true, seconds: n };
-}
-
 export function normalizeAutoclose(input: Partial<AutocloseSettings> & { allowed_browsers?: unknown }): AutocloseSettings {
   return {
     enabled: input.enabled === true,

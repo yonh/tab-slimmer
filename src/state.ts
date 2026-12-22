@@ -38,6 +38,9 @@ export interface AppState {
 
   filter: ArchiveFilterState;
   liveBrowserFilter: LiveBrowserProduct | '';
+  liveQuery: string;
+  logQuery: string;
+  collapsedLiveWindows: string[];
   tab: TabName;
   alwaysOnTop: boolean;
 }
@@ -66,7 +69,10 @@ export function createInitialState(tauri: boolean): AppState {
     summaryError: '',
     filter: { query: '', range: 'all', browser: '' as BrowserKind | '', autoclosedOnly: false },
     liveBrowserFilter: '',
-    tab: 'archive',
+    liveQuery: '',
+    logQuery: '',
+    collapsedLiveWindows: [],
+    tab: 'live',
     alwaysOnTop: false,
   };
 }

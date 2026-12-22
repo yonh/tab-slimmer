@@ -12,7 +12,7 @@ import { Store } from './store';
 import { api, errText, isTauri } from './tapi';
 import { parseExtEvent, subscribeAll } from './events';
 import { deriveLinkStatus, loadEverConnected, markEverConnected, LINK_STATUS_TEXT } from './connection';
-import { normalizeAutoclose, normalizeHosts, parseHostList, parseAfterSecondsInput, formatHostList } from './normalize';
+import { normalizeAutoclose, normalizeHosts, parseHostList, formatHostList } from './normalize';
 import { buildArchiveQuery, findOnlineTab } from './filters';
 import { isHttpUrl } from './escape';
 import { BROWSERS, EXT_RELEASE_URL, resolveBuildDir, type BrowserEntry } from './browser-registry';
@@ -50,6 +50,17 @@ function toast(msg: string, isErr = false): void {
   el.className = 'toast' + (isErr ? ' err' : '');
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+function commandError(result: string, fallback: string): string {
+  try {
+    const response = JSON.parse(result) as { ok?: unknown; error?: unknown };
+    if (response.ok === false) {
+      const reason = typeof response.error === 'string' ? response.error : '';
+      return reason === 'unknown message type' ? '浏览器扩展版本较旧，请重新加载扩展' : reason || fallback;
+    }
+  } catch { /* ignore non-JSON responses */ }
+  return '';
 }
 
 // 节流 requestAnimationFrame 渲染（高频 live_state 事件下维持流畅）
@@ -346,7 +357,7 @@ async function saveAutoclose(patch: AutocloseSettingsPatch): Promise<boolean> {
   } catch (e) {
     if (seq === acSeq) store.update({ acSaving: false });
     scheduleRender();
-    toast('保存精简设置失败：' + errText(e), true);
+    toast('保存自动归档设置失败：' + errText(e), true);
     return false;
   }
 }
@@ -647,6 +658,54 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       store.update({ liveBrowserFilter: (el.dataset.browser || '') as AppState['liveBrowserFilter'] });
       scheduleRender();
       return;
+    case 'toggle-live-window': {
+      const key = (el.dataset.session || '') + ':' + (el.dataset.windowId || '');
+      const collapsed = new Set(s.collapsedLiveWindows);
+      if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
+      store.update({ collapsedLiveWindows: [...collapsed] });
+      scheduleRender();
+      return;
+    }
+    case 'toggle-keep-tab': {
+      const session = el.dataset.session || '';
+      const tabId = Number(el.dataset.tabId);
+      const payload = s.connections[session];
+      const tab = payload?.tabs.find((item) => item.id === tabId);
+      if (!payload || !tab || !Number.isInteger(tabId)) {
+        toast('标签状态已变化，请刷新后重试', true);
+        return;
+      }
+      const kept = !tab.kept;
+      try {
+        const result = await api.extCommand({ type: 'set-tab-kept', tabId, kept }, session);
+        const error = commandError(result, '浏览器未能更新保持状态');
+        if (error) throw new Error(error);
+        const current = store.get().connections[session];
+        if (current) {
+          const connections = store.get().connections;
+          store.update({ connections: { ...connections, [session]: { ...current, tabs: current.tabs.map((item) => item.id === tabId ? { ...item, kept } : item) } } });
+        }
+        toast(kept ? '已锁定保持此标签' : '已取消保持');
+      } catch (e) { toast('保持状态更新失败：' + errText(e), true); }
+      scheduleRender();
+      return;
+    }
+    case 'close-tab': {
+      const session = el.dataset.session || '';
+      const tabId = Number(el.dataset.tabId);
+      const payload = s.connections[session];
+      if (!payload?.tabs.some((item) => item.id === tabId) || !Number.isInteger(tabId)) {
+        toast('标签状态已变化，请刷新后重试', true);
+        return;
+      }
+      try {
+        const result = await api.extCommand({ type: 'close-tab', tabId }, session);
+        const error = commandError(result, '浏览器未能关闭标签');
+        if (error) throw new Error(error);
+        toast('已关闭标签页');
+      } catch (e) { toast('关闭标签失败：' + errText(e), true); }
+      return;
+    }
     case 'toggle-top': {
       if (!s.tauri) return;
       const on = !s.alwaysOnTop;
@@ -846,30 +905,22 @@ app.addEventListener('change', (e) => {
 
 app.addEventListener('input', (e) => {
   const el = e.target as HTMLInputElement;
+  if (el.dataset.input === 'live-query') {
+    store.update({ liveQuery: el.value });
+    scheduleRender();
+    return;
+  }
+  if (el.dataset.input === 'log-query') {
+    store.update({ logQuery: el.value });
+    scheduleRender();
+    return;
+  }
   if (el.dataset.input === 'filter-query') {
     store.update({ filter: { ...store.get().filter, query: el.value } });
     scheduleArchiveRefresh(300);
     return;
   }
 });
-app.addEventListener('keydown', (e) => {
-  const ke = e as KeyboardEvent;
-  const el = e.target as HTMLInputElement;
-  if (ke.key === 'Enter' && el.dataset.input === 'custom-secs') {
-    const raw = el.value;
-    const res = parseAfterSecondsInput(raw);
-    if (!res.ok) { toast(res.error, true); return; }
-    if (res.seconds !== store.get().ac.after_seconds) void saveAutoclose({ after_seconds: res.seconds });
-  }
-});
-app.addEventListener('change', (e) => {
-  const el = e.target as HTMLInputElement;
-  if (el.dataset.input !== 'custom-secs') return;
-  const res = parseAfterSecondsInput(el.value);
-  if (!res.ok) { toast(res.error, true); el.value = ''; return; }
-  if (res.seconds !== store.get().ac.after_seconds) void saveAutoclose({ after_seconds: res.seconds });
-});
-
 // 导出供调试（不暴露任何 mock）
 void formatHostList;
 void findOnlineTab;

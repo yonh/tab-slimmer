@@ -1,6 +1,6 @@
 /** icons.ts — lucide 具名图标 → 内联 SVG（tree-shake，无字体，无外部请求） */
 import {
-  PanelsTopLeft, AppWindow, Pin, PinOff, Settings, Search, X, Check, Copy, Folder, Volume2, Lock, Globe,
+  PanelsTopLeft, AppWindow, Pin, PinOff, Settings, Search, X, Check, Copy, Folder, Volume2, Lock, LockOpen, Globe, ChevronDown, ChevronRight,
   Clock, RotateCcw, ExternalLink, ShieldAlert, ShieldCheck, RefreshCw, CircleAlert, CircleCheck,
   Play, Pause, ListTree, Archive, History, Layers, Info, Database, Zap, SquareArrowOutUpRight, Locate,
 } from 'lucide';
@@ -10,11 +10,12 @@ type IconNodeShape = [string, Record<string, string>, IconNodeShape[]?];
 
 const MAP: Record<string, LucideNode> = {
   brand: PanelsTopLeft, pin: Pin, pinOff: PinOff, settings: Settings, search: Search, close: X,
-  check: Check, copy: Copy, folder: Folder, browser: AppWindow, audible: Volume2, lock: Lock, globe: Globe,
+  check: Check, copy: Copy, folder: Folder, browser: AppWindow, audible: Volume2, lock: Lock, lockOpen: LockOpen, globe: Globe,
   clock: Clock, reopen: RotateCcw, external: ExternalLink, shieldAlert: ShieldAlert, shieldCheck: ShieldCheck,
   refresh: RefreshCw, error: CircleAlert, ok: CircleCheck, play: Play, pause: Pause, tabs: ListTree,
   archive: Archive, history: History, layers: Layers, info: Info, database: Database, zap: Zap,
   locate: Locate, open: SquareArrowOutUpRight,
+  chevronDown: ChevronDown, chevronRight: ChevronRight,
 };
 
 function nodeToSvg(n: IconNodeShape): string {

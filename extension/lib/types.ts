@@ -27,6 +27,7 @@ export interface TabSnapshot {
   pinned: boolean;
   active: boolean;
   discarded: boolean;
+  kept: boolean;
   url: string;
   title: string;
   favIconUrl: string;
