@@ -1,4 +1,4 @@
-name: Release TabSlimmer
+name: Release TabSlimmer and browser extensions
 
 on:
   push:
@@ -54,9 +54,54 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: TabSlimmer v__VERSION__
-          releaseBody: 'TabSlimmer desktop installers and signed updater bundles.'
+          releaseBody: 'Desktop installers, browser extension packages, and signed updater bundles.'
           releaseDraft: false
           prerelease: false
           generateReleaseNotes: true
           uploadUpdaterJson: true
           args: ${{ matrix.args }}
+
+  extension:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - run: npm ci
+        working-directory: extension
+
+      - run: npm run compile
+        working-directory: extension
+
+      - run: npm run build:chrome
+        working-directory: extension
+
+      - run: npm run build:edge
+        working-directory: extension
+
+      - run: npm run build:firefox
+        working-directory: extension
+
+      - name: Package browser builds
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p release-assets
+          (cd extension/.output/chrome-mv3 && zip -qr "$GITHUB_WORKSPACE/release-assets/vertical-tabs-chrome-${version}.zip" .)
+          (cd extension/.output/edge-mv3 && zip -qr "$GITHUB_WORKSPACE/release-assets/vertical-tabs-edge-${version}.zip" .)
+          (cd extension/.output/firefox-mv2 && zip -qr "$GITHUB_WORKSPACE/release-assets/vertical-tabs-firefox-${version}.zip" .)
+
+      - uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          fail_on_unmatched_files: true
+          files: release-assets/*.zip

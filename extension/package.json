@@ -1,0 +1,32 @@
+{
+  "name": "vertical-tabs-wxt",
+  "description": "竖直侧边栏展示所有标签页，统计高频访问标签（激活次数 + 活跃时长），支持关注/固定/冻结与快速切换。",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "dev:chrome": "wxt -b chrome",
+    "dev:edge": "wxt -b edge",
+    "dev:firefox": "wxt -b firefox",
+    "build": "wxt build",
+    "build:chrome": "wxt build -b chrome",
+    "build:edge": "wxt build -b edge",
+    "build:firefox": "wxt build -b firefox",
+    "check:firefox-icon": "node scripts/check-firefox-icon.mjs",
+    "check:firefox-favicon": "node --experimental-strip-types scripts/check-firefox-favicon.mjs",
+    "test": "node --experimental-strip-types --test \"lib/**/*.test.ts\"",
+    "zip": "wxt zip",
+    "zip:chrome": "wxt zip -b chrome",
+    "zip:edge": "wxt zip -b edge",
+    "zip:firefox": "wxt zip -b firefox",
+    "compile": "tsc --noEmit",
+    "e2e": "npm run build:chrome && node scripts/e2e/newtab-smoke.cjs",
+    "postinstall": "wxt prepare"
+  },
+  "devDependencies": {
+    "playwright": "^1.62.1",
+    "typescript": "^5.9.3",
+    "wxt": "^0.21.5"
+  }
+}

@@ -6,7 +6,7 @@ TabSlimmer archives browser history locally and safely closes idle background ta
 
 Download the current desktop installer from [GitHub Releases](https://github.com/yonh/tab-slimmer/releases/latest). The app checks for a newer signed release at startup. When one is available, choose **Update** in the title bar to install it and restart.
 
-The companion extension builds are published separately at [Vertical Tabs Releases](https://github.com/yonh/vertical-tabs-wxt/releases/latest). Release ZIPs are provided for Chrome/Chromium, Edge, and Firefox.
+The companion extension ZIPs for Chrome/Chromium, Edge, and Firefox are included in the same [TabSlimmer GitHub Release](https://github.com/yonh/tab-slimmer/releases/latest).
 
 Chromium browsers do not install updates silently from GitHub Releases. Chrome supports automatic extension updates through Chrome Web Store or managed enterprise policies; unpacked extensions must be updated by loading the new build. Firefox requires a Mozilla-signed package for normal installation and updates. The published Firefox ZIP is intended for temporary development loading.
 

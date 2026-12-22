@@ -1,0 +1,8 @@
+{
+  "extends": "./.wxt/tsconfig.json",
+  "compilerOptions": {
+    // node:test 直接跑 .ts 需要显式扩展名导入（lib/*.test.ts → ./snapshot.ts）
+    "allowImportingTsExtensions": true
+  },
+  "exclude": ["desktop", "node_modules", ".output", "**/*.test.ts"]
+}

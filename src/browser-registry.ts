@@ -11,7 +11,7 @@ export interface BrowserEntry {
   note?: string;
 }
 
-export const EXT_RELEASE_URL = 'https://github.com/yonh/vertical-tabs-wxt/releases/latest';
+export const EXT_RELEASE_URL = 'https://github.com/yonh/tab-slimmer/releases/latest';
 
 export const BROWSERS: BrowserEntry[] = [
   {

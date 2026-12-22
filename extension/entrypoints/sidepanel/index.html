@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="manifest.default_icon"
+      content="{ '16': 'icon/16.png', '32': 'icon/32.png' }"
+    />
+    <title>竖排标签栏</title>
+  </head>
+  <body>
+    <header class="toolbar">
+      <input
+        id="search"
+        type="text"
+        placeholder="搜索标签 / 历史 / 网址（Ctrl/Cmd+K）"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button id="btn-capture" class="icon-btn" title="一键收纳当前窗口（存入桌面资料库并关闭原标签）">📥</button>
+      <button id="btn-home" class="icon-btn" title="打开快捷访问页（新标签页）">🏠</button>
+      <button id="btn-options" class="icon-btn" title="设置（打开选项页）">⚙</button>
+    </header>
+    <div id="capture-line" class="capture-line hidden"></div>
+
+    <main id="list" tabindex="-1"></main>
+
+    <aside id="stats-panel" class="stats-panel hidden">
+      <div class="stats-panel-head">
+        <strong>📊 高频访问 Top 10</strong>
+        <button id="btn-stats-close" class="icon-btn" title="收起">✕</button>
+      </div>
+      <div id="stats-body"></div>
+    </aside>
+
+    <footer class="statusbar">
+      <span id="summary"></span>
+      <span class="status-actions">
+        <button id="btn-stats" class="icon-btn" title="查看统计">📊</button>
+        <button id="btn-clear" class="icon-btn" title="清空统计（保留关注）">🗑</button>
+      </span>
+    </footer>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

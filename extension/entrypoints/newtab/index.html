@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>快捷访问 · 竖排标签栏</title>
+  </head>
+  <body>
+    <div id="ff-banner" class="ff-banner hidden">
+      <span>Firefox 需在浏览器设置中将新标签页设为「竖排标签栏」，快捷访问页才能长期接管新标签页。</span>
+      <button id="btn-ff-settings">打开浏览器设置</button>
+      <button id="btn-ff-dismiss" class="icon-btn" title="不再显示">✕</button>
+    </div>
+
+    <header class="topbar">
+      <span class="brand">快捷访问</span>
+      <nav id="win-chips" class="chips" aria-label="窗口筛选"></nav>
+      <div class="top-actions">
+        <div class="seg" role="group" aria-label="分组模式" id="grouping-seg">
+          <button class="seg-btn active" data-grouping="domain">按域名</button>
+          <button class="seg-btn" data-grouping="functional" title="按内置分类表与手动归属分组">按功能</button>
+        </div>
+        <div class="seg" role="group" aria-label="视图切换" id="view-seg">
+          <button class="seg-btn" data-view="grid" title="方格视图">▦ 方格</button>
+          <button class="seg-btn" data-view="list" title="列表视图">☰ 列表</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="content" class="view-grid" tabindex="-1"></main>
+
+    <div id="ctx-menu" class="ctx-menu hidden"></div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

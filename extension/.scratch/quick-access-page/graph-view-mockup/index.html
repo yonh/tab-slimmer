@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>快捷访问 · 图谱视图</title>
+  <style>
+    :root {
+      --topbar: #1e1f26;
+      --canvas: #17181d;
+      --surface: rgba(38, 40, 51, .94);
+      --surface-solid: #262833;
+      --border: #383b48;
+      --text: #e6e8ee;
+      --muted: #9aa0b0;
+      --dim: #666b7b;
+      --grid: #262833;
+      --edge-rgb: 155, 160, 176;
+      --blue: #5b8cff;
+      --gold: #f5c518;
+      --shadow: 0 16px 42px rgba(0,0,0,.32);
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--canvas); color: var(--text); }
+    .topbar { height: 48px; display: flex; align-items: center; gap: 18px; padding: 0 16px; background: var(--topbar); border-bottom: 1px solid var(--border); position: relative; z-index: 5; }
+    .brand { width: 116px; flex: 0 0 116px; color: var(--text); font-size: 14px; font-weight: 600; letter-spacing: .2px; }
+    .window-filters { display: flex; gap: 6px; align-items: center; }
+    .chip, .seg button { font: inherit; color: var(--muted); border: 1px solid var(--border); background: transparent; cursor: pointer; }
+    .chip { height: 27px; padding: 0 10px; border-radius: 14px; font-size: 11px; }
+    .chip.active { background: #3a3d4d; color: var(--text); }
+    .disabled { opacity: .42; pointer-events: none; }
+    .top-actions { margin-left: auto; display: flex; gap: 14px; align-items: center; }
+    .seg { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; }
+    .seg button { height: 27px; padding: 0 10px; border: 0; border-radius: 5px; font-size: 11px; }
+    .seg button.active { background: var(--blue); color: white; }
+    .seg.muted { opacity: .4; }
+    #graph { width: 100%; height: calc(100% - 48px); display: block; cursor: grab; }
+    #graph.dragging { cursor: grabbing; }
+    .legend, .control-dock, .tabpanel, .tooltip { position: fixed; z-index: 4; }
+    .legend { right: 18px; bottom: 18px; width: 148px; padding: 12px 12px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow); backdrop-filter: blur(8px); }
+    .legend-title { font-size: 10px; color: var(--muted); margin-bottom: 8px; letter-spacing: .5px; }
+    .legend-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 6px; }
+    .legend-item { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); cursor: pointer; white-space: nowrap; border-radius: 3px; padding: 2px 1px; }
+    .legend-item:hover, .legend-item.active { color: var(--text); background: rgba(255,255,255,.06); }
+    .legend-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; box-shadow: 0 0 7px currentColor; }
+    .control-dock { left: 16px; bottom: 18px; display: flex; align-items: center; gap: 8px; padding: 6px 7px; border: 1px solid var(--border); border-radius: 8px; background: rgba(38,40,51,.88); box-shadow: var(--shadow); backdrop-filter: blur(8px); }
+    .filters { display: flex; gap: 4px; }
+    .filter-btn { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 10px; border-radius: 5px; padding: 6px 8px; cursor: pointer; }
+    .filter-btn.active { background: #3a3d4d; color: var(--text); }
+    .hint { padding: 4px 9px 4px 3px; font-size: 10px; color: var(--muted); white-space: nowrap; border-left: 1px solid var(--border); }
+    /* ---- 跟随节点的 tab 面板 ---- */
+    .tabpanel { width: 236px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-solid); box-shadow: var(--shadow); opacity: 0; transform: translateY(-6px); pointer-events: none; transition: opacity .16s ease, transform .16s ease; z-index: 6; }
+    .tabpanel.show { opacity: 1; transform: translateY(0); pointer-events: auto; }
+    .tp-head { display: flex; align-items: center; gap: 8px; padding: 10px 11px 8px; }
+    .pfav { width: 20px; height: 20px; flex: 0 0 20px; border-radius: 50%; object-fit: cover; }
+    .plat { display: none; align-items: center; justify-content: center; font-size: 9px; font-weight: 600; color: #fff; background: #3a3d4d; border-radius: 50%; flex: 0 0 auto; }
+    .tp-host { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tp-cat { font-size: 10px; margin-left: auto; white-space: nowrap; }
+    .tp-close { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 2px 4px; border-radius: 3px; }
+    .tp-close:hover { background: var(--border); color: var(--text); }
+    .tp-tabs { border-top: 1px solid var(--border); max-height: 236px; overflow-y: auto; padding: 4px; }
+    .tabrow { display: flex; align-items: center; gap: 8px; padding: 7px 7px; border-radius: 5px; cursor: pointer; }
+    .tabrow:hover { background: var(--surface); }
+    .tabrow.active { background: var(--surface); outline: 1px solid var(--blue); }
+    .tabrow .tfav { width: 15px; height: 15px; flex: 0 0 15px; border-radius: 3px; object-fit: cover; }
+    .tabrow .title { flex: 1; min-width: 0; font-size: 11px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tabrow .tclose { border: 0; background: transparent; color: var(--dim); font-size: 10px; cursor: pointer; border-radius: 3px; padding: 1px 4px; visibility: hidden; }
+    .tabrow:hover .tclose { visibility: visible; }
+    .tabrow .tclose:hover { color: var(--text); background: var(--border); }
+    .tp-foot { padding: 7px 11px; border-top: 1px solid var(--border); font-size: 10px; color: var(--muted); }
+    .tooltip { min-width: 142px; padding: 10px 11px; pointer-events: none; border: 1px solid var(--border); border-radius: 6px; background: rgba(30,31,38,.96); box-shadow: 0 10px 26px rgba(0,0,0,.3); opacity: 0; transform: translate(13px, 13px); transition: opacity .12s ease; z-index: 7; }
+    .tooltip.show { opacity: 1; }
+    .tooltip-host { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+    .tooltip-line { font-size: 10px; color: var(--muted); line-height: 1.7; }
+    .empty { position: fixed; z-index: 3; inset: 48px 0 0; display: grid; place-items: center; pointer-events: none; color: var(--muted); font-size: 13px; opacity: 0; transition: opacity .2s; }
+    .empty.show { opacity: 1; }
+    @media (prefers-color-scheme: light) {
+      :root { color-scheme: light; --topbar: #f8f9fc; --canvas: #eef0f5; --surface: rgba(255,255,255,.92); --surface-solid: #fff; --border: #d5d9e3; --text: #1d1f27; --muted: #6f7481; --dim: #a9afbb; --grid: #d8dce6; --edge-rgb: 27,31,43; --shadow: 0 16px 42px rgba(40,47,67,.14); }
+      .chip.active { background: #e6e9f1; }
+      .filter-btn.active { background: #e8ebf2; }
+      .control-dock, .legend { background: rgba(255,255,255,.9); }
+      .tooltip { background: rgba(255,255,255,.98); }
+      .tabpanel { background: #fff; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">快捷访问</div>
+    <div class="window-filters disabled"><button class="chip active">全部窗口</button><button class="chip">窗口 1963950717</button></div>
+    <div class="top-actions">
+      <div class="seg"><button>按域名</button><button>按功能</button><button class="active">图谱</button></div>
+      <div class="seg muted"><button>▦ 方格</button><button>☰ 列表</button></div>
+    </div>
+  </header>
+  <canvas id="graph"></canvas>
+  <div class="empty" id="empty">没有符合筛选的节点</div>
+  <div class="tooltip" id="tooltip"><div class="tooltip-host"></div><div class="tooltip-line"></div><div class="tooltip-line"></div><div class="tooltip-line"></div></div>
+  <!-- 点击节点后随访的站点 tab 面板 -->
+  <aside class="tabpanel" id="tabpanel">
+    <div class="tp-head" id="tp-head"></div>
+    <div class="tp-tabs" id="tp-tabs"></div>
+    <div class="tp-foot" id="tp-foot"></div>
+  </aside>
+  <aside class="legend"><div class="legend-title">分类 · 点击筛选</div><div class="legend-grid" id="legend-grid"></div></aside>
+  <div class="control-dock"><div class="filters"><button class="filter-btn active" data-filter="all">全部</button><button class="filter-btn" data-filter="top">热门 Top10</button><button class="filter-btn" data-filter="starred">仅关注</button></div><div class="hint">拖拽节点 · 滚轮缩放 · 悬停看邻居 · 点击展开标签</div></div>
+  <script>
+  // 图谱样本数据：favicon 用 Google s2 站点图标（离线时自动兜底为首字母头像）
+  const faviconUrl = host => `https://www.google.com/s2/favicons?domain=${host}&sz=64`;
+  const nodes = [
+    ['github.com','开发',342,348,true], ['stackoverflow.com','开发',158,96,false], ['juejin.cn','开发',87,41,false],
+    ['chatgpt.com','AI',231,152,true], ['claude.ai','AI',96,58,false], ['google.com','搜索',289,122,false],
+    ['notion.so','办公',164,210,true], ['figma.com','设计',73,34,false], ['bilibili.com','视频',205,189,false],
+    ['youtube.com','视频',118,77,false], ['zhihu.com','阅读',142,95,false], ['xiaohongshu.com','社交',88,52,false]
+  ].map(([host, category, visits, activeMs, starred]) => ({host, category, visits, activeMs, starred, x:0, y:0, vx:0, vy:0}));
+  // 每个站点当前打开的标签（点击节点后跟随显示，原型演示用）
+  const TABS = {
+    'github.com': ['vertical-tabs-wxt · 设置 tabGroups', 'PR #42 feat(graph): 图谱视图', 'Issues #128 图谱性能优化'],
+    'stackoverflow.com': ['How to draw draggable canvas nodes', 'javascript — force-directed layout 入门'],
+    'juejin.cn': ['前端可视化入门：力导向图原理', '关于浏览器扩展开发的 10 个坑'],
+    'chatgpt.com': ['ChatGPT — 设计图谱数据模型', '帮我重构 background.ts 的转移采集'],
+    'claude.ai': ['Claude — 讨论图谱交互细节', '生成站点分类表'],
+    'google.com': ['Google 搜索：canvas 拖拽缩放', 'Google 搜索：obsidian graph 布局算法'],
+    'notion.so': ['产品周报 · 2026 W33', '图谱视图 PRD 草稿'],
+    'figma.com': ['快捷访问页 · 图谱视图设计稿', '配色系统 v3'],
+    'bilibili.com': ['【软件】浏览器扩展推荐 2026', 'Obsidian 图谱教程'],
+    'youtube.com': ['Force-directed graphs in 20 minutes', '如何搭建个人知识库'],
+    'zhihu.com': ['如何高效管理上百个浏览器标签', '浏览器扩展开发实战（万字长文）'],
+    'xiaohongshu.com': ['效率工具合集推荐', '桌面整理美学']
+  };
+  nodes.forEach(n => n.tabs = TABS[n.host] || []);
+  const colors = {'开发':'#5b8cff','设计':'#ff8ac2','办公':'#34c759','搜索':'#4dd0e1','阅读':'#f5c518','视频':'#ff6b6b','社交':'#ff9f43','AI':'#b68cff'};
+  const edges = [
+    ['github.com','stackoverflow.com',96], ['github.com','chatgpt.com',74], ['chatgpt.com','github.com',52], ['github.com','google.com',41], ['github.com','figma.com',18], ['github.com','notion.so',33], ['stackoverflow.com','claude.ai',22], ['chatgpt.com','claude.ai',29], ['google.com','zhihu.com',36], ['google.com','xiaohongshu.com',15], ['zhihu.com','xiaohongshu.com',44], ['bilibili.com','youtube.com',61], ['bilibili.com','zhihu.com',27], ['notion.so','google.com',24]
+  ].map(([from,to,count]) => ({from,to,count}));
+  const byHost = Object.fromEntries(nodes.map(n => [n.host,n]));
+  const canvas = document.getElementById('graph'), ctx = canvas.getContext('2d');
+  const tooltip = document.getElementById('tooltip'), tabpanel = document.getElementById('tabpanel'),
+        tpHead = document.getElementById('tp-head'), tpTabs = document.getElementById('tp-tabs'), tpFoot = document.getElementById('tp-foot'), empty = document.getElementById('empty');
+  let dpr = 1, width = 0, height = 0, scale = 1, panX = 0, panY = 0, hovered = null, selected = null, categoryFilter = null, quickFilter = 'all', dragging = null, panning = null, settleFrames = 540;
+  // 预加载 favicon（onload 后重绘；失败则用字母头像兜底）；__favStats 供截图验证用
+  const favs = {};
+  function preloadFavs(){
+    window.__favStats = { loaded:0, failed:0, total: nodes.length };
+    nodes.forEach(n => {
+      const img = new Image();
+      img.loaded = false; img.failed = false;
+      img.onload = () => { img.loaded = true; window.__favStats.loaded++; draw(); };
+      img.onerror = () => { img.failed = true; window.__favStats.failed++; draw(); };
+      img.src = faviconUrl(n.host);
+      favs[n.host] = img;
+    });
+  }
+  const visible = n => (!categoryFilter || n.category === categoryFilter) && (quickFilter === 'all' || (quickFilter === 'starred' ? n.starred : n.visits >= 88));
+  const radius = n => 7 + Math.sqrt(n.visits / 342) * 13;
+  const isNeighbor = (n, host) => edges.some(e => (e.from===host && e.to===n.host) || (e.to===host && e.from===n.host));
+  function resize(){ dpr = Math.min(window.devicePixelRatio || 1, 2); width = canvas.clientWidth; height = canvas.clientHeight; canvas.width = width*dpr; canvas.height = height*dpr; ctx.setTransform(dpr,0,0,dpr,0,0); if(!nodes[0].x) seed(); draw(); }
+  function seed(){ const positions = [[.37,.40],[.24,.31],[.15,.50],[.52,.34],[.66,.23],[.69,.48],[.47,.63],[.32,.18],[.76,.66],[.88,.49],[.71,.79],[.87,.84]]; nodes.forEach((n,i)=>{ n.x=width*positions[i][0]; n.y=height*positions[i][1]; }); }
+  function tick(){
+    const active = nodes.filter(visible);
+    active.forEach(a=>{ a.vx += (width*.52-a.x)*.00032; a.vy += (height*.51-a.y)*.00032; });
+    for(let i=0;i<active.length;i++) for(let j=i+1;j<active.length;j++){ const a=active[i],b=active[j], dx=a.x-b.x,dy=a.y-b.y, dist=Math.max(24,Math.hypot(dx,dy)), f=5700/(dist*dist); a.vx+=dx/dist*f; a.vy+=dy/dist*f; b.vx-=dx/dist*f; b.vy-=dy/dist*f; }
+    edges.forEach(e=>{ const a=byHost[e.from], b=byHost[e.to]; if(!visible(a)||!visible(b)) return; const dx=b.x-a.x,dy=b.y-a.y,dist=Math.max(1,Math.hypot(dx,dy)), target=82+(100-e.count)*.92, f=(dist-target)*(.0008+e.count*.000004); a.vx+=dx/dist*f; a.vy+=dy/dist*f; b.vx-=dx/dist*f; b.vy-=dy/dist*f; });
+    active.forEach(n=>{ if(n===dragging) return; n.vx*=.88; n.vy*=.88; n.x=Math.max(48,Math.min(width-48,n.x+n.vx)); n.y=Math.max(42,Math.min(height-48,n.y+n.vy)); });
+  }
+  function worldToScreen(n){ return {x: n.x*scale+panX, y:n.y*scale+panY}; }
+  function edgeAlpha(e){ const max=96; return .08 + Math.min(e.count,max)/max*.36; }
+  function drawFavNode(n, p, r, isHover, isSelect, opacity){
+    ctx.save(); ctx.globalAlpha = opacity;
+    if(n.starred || isSelect){
+      ctx.shadowColor = isSelect ? colors[n.category] : 'rgba(245,197,24,.8)';
+      ctx.shadowBlur = isSelect ? 15 : 8;
+      ctx.beginPath(); ctx.arc(p.x,p.y,r+(isSelect?4:2),0,Math.PI*2);
+      ctx.strokeStyle = isSelect ? '#fff' : '#f5c518'; ctx.lineWidth = isSelect ? 3 : 1.5; ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+    // 圆内填充分类底色 + favicon 或字母头像
+    ctx.beginPath(); ctx.arc(p.x,p.y,r,0,Math.PI*2); ctx.fillStyle = colors[n.category]; ctx.fill();
+    ctx.clip();
+    const img = favs[n.host];
+    if(img && img.loaded){ ctx.drawImage(img, p.x-r, p.y-r, r*2, r*2); }
+    else {
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.font = `600 ${r*1.05}px -apple-system, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(n.host[0].toUpperCase(), p.x, p.y + r*0.06);
+    }
+    ctx.restore();
+    // 分类色描边环（保持分类可读性）
+    ctx.beginPath(); ctx.arc(p.x,p.y,r,0,Math.PI*2); ctx.lineWidth = 2; ctx.strokeStyle = colors[n.category]; ctx.stroke();
+    if(isHover || isSelect){
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--text');
+      ctx.font = '600 11px -apple-system, PingFang SC, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(n.host, p.x, p.y + r + 15);
+    }
+    ctx.restore();
+  }
+  function draw(){
+    ctx.clearRect(0,0,width,height); ctx.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--canvas'); ctx.fillRect(0,0,width,height);
+    const grid=getComputedStyle(document.documentElement).getPropertyValue('--grid'); ctx.fillStyle=grid; const step=24; for(let x=((panX%step)+step)%step;x<width;x+=step) for(let y=((panY%step)+step)%step;y<height;y+=step){ctx.beginPath();ctx.arc(x,y,1,0,Math.PI*2);ctx.fill();}
+    const hoverNode=hovered?byHost[hovered]:null;
+    edges.forEach(e=>{ const a=byHost[e.from],b=byHost[e.to]; if(!visible(a)||!visible(b)) return; const pa=worldToScreen(a),pb=worldToScreen(b); const related=hoverNode&&(e.from===hovered||e.to===hovered); let alpha=hoverNode?(related?.45:.045):edgeAlpha(e); ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.lineTo(pb.x,pb.y);ctx.lineWidth=Math.min(7,2+e.count/25)*scale;ctx.strokeStyle=related?'rgba(255,255,255,.45)':`rgba(var(--edge-rgb),${alpha})`;ctx.stroke(); });
+    nodes.forEach(n=>{ if(!visible(n)) return; const p=worldToScreen(n), isHover=n.host===hovered, isSelect=n.host===selected, related=hoverNode&&isNeighbor(n, hovered); let opacity=hoverNode?(isHover||related?1:.16):1; drawFavNode(n, p, radius(n)*scale*(isHover?1.25:1), isHover, isSelect, opacity); });
+    const has=nodes.some(visible); empty.classList.toggle('show',!has);
+    // 选中节点时面板跟随节点位置
+    const sn = selected && byHost[selected];
+    if(sn && tabpanel.classList.contains('show') && visible(sn)){
+      const p = worldToScreen(sn), pr = radius(sn)*scale + radius(sn)*scale*0.25;
+      const w = tabpanel.offsetWidth || 236, h = tabpanel.offsetHeight || 120;
+      let left = p.x + pr + 14;
+      if(left + w > width - 10) left = p.x - pr - w - 14;
+      left = Math.max(10, Math.min(width - w - 10, left));
+      let top = p.y - h/2; top = Math.max(10, Math.min(height - h - 10, top));
+      tabpanel.style.left = left+'px'; tabpanel.style.top = top+'px';
+    }
+    if(settleFrames>0){tick();settleFrames--;requestAnimationFrame(draw);}
+  }
+  // ---- 跟随面板：站点 tab 列表 ----
+  function letterEl(size, host){
+    return `<img src="${faviconUrl(host)}" alt="" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;flex:0 0 auto;" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex'"><span class="plat" style="width:${size}px;height:${size}px;display:none;">${host[0].toUpperCase()}</span>`;
+  }
+  function buildRows(n){
+    tpTabs.innerHTML = n.tabs.map((t,i)=>`
+      <div class="tabrow" data-i="${i}">
+        ${letterEl(15, n.host)}
+        <span class="title" title="${t.replace(/"/g,'&quot;')}">${t}</span>
+        <button class="tclose" data-i="${i}" title="关闭（原型演示）">✕</button>
+      </div>`).join('');
+    tpFoot.textContent = `共 ${n.tabs.length} 个标签 · 点击行模拟激活`;
+    tpTabs.querySelectorAll('.tabrow').forEach(row=>{
+      row.addEventListener('click', e=>{
+        if(e.target.closest('.tclose')) return;
+        tpTabs.querySelectorAll('.tabrow').forEach(r=>r.classList.remove('active'));
+        row.classList.add('active');
+      });
+    });
+    tpTabs.querySelectorAll('.tclose').forEach(x=>{
+      x.addEventListener('click', ()=>{
+        const i = Number(x.dataset.i);
+        const host = selected; const n = byHost[host];
+        if(!n) return;
+        n.tabs.splice(i,1);
+        if(n.tabs.length===0) tpFoot.textContent = '没有更多标签';
+        else buildRows(n);
+        draw();
+      });
+    });
+  }
+  function openPanel(host){
+    const n = byHost[host];
+    if(!n || !visible(n)){ closePanel(); return; }
+    selected = host;
+    tpHead.innerHTML = `${letterEl(20, n.host)}
+      <span class="tp-host">${n.host}${n.starred?' ⭐':''}</span>
+      <span class="tp-cat" style="color:${colors[n.category]}">${n.category}</span>
+      <button class="tp-close" id="tp-close" title="收起">✕</button>`;
+    document.getElementById('tp-close').addEventListener('click', closePanel);
+    buildRows(n);
+    tabpanel.classList.add('show');
+    draw();
+  }
+  function closePanel(){ selected=null; tabpanel.classList.remove('show'); draw(); }
+  function hit(x,y){ for(let i=nodes.length-1;i>=0;i--){const n=nodes[i];if(!visible(n))continue;const p=worldToScreen(n);if(Math.hypot(x-p.x,y-p.y)<radius(n)*scale+6)return n;} return null; }
+  function setHover(host,x,y){ hovered=host; const n=host&&byHost[host]; if(n){ tooltip.querySelector('.tooltip-host').textContent=n.host+(n.starred?'  ⭐':''); tooltip.querySelectorAll('.tooltip-line')[0].textContent=`访问  ${n.visits} 次`; tooltip.querySelectorAll('.tooltip-line')[1].textContent=`活跃  ${n.activeMs} 小时`; tooltip.querySelectorAll('.tooltip-line')[2].textContent=`分类  ${n.category} · ${n.tabs.length} 个标签`; tooltip.style.left=(x==null?Math.min(width-170,worldToScreen(n).x):Math.min(width-170,x))+'px'; tooltip.style.top=(y==null?Math.min(height-130,worldToScreen(n).y):Math.min(height-130,y))+'px'; tooltip.classList.add('show'); } else tooltip.classList.remove('show'); draw(); }
+  canvas.addEventListener('mousemove',e=>{const r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;if(dragging){dragging.x=(x-panX)/scale;dragging.y=(y-panY)/scale;dragging.vx=dragging.vy=0;draw();return;}if(panning){panX=panning.startX+e.clientX-panning.x;panY=panning.startY+e.clientY-panning.y;draw();return;}const n=hit(x,y);setHover(n?n.host:null,x,y);});
+  canvas.addEventListener('mousedown',e=>{const r=canvas.getBoundingClientRect(),n=hit(e.clientX-r.left,e.clientY-r.top);if(n){dragging=n;canvas.classList.add('dragging');}else panning={x:e.clientX,y:e.clientY,startX:panX,startY:panY};});
+  window.addEventListener('mouseup',e=>{if(dragging){dragging=null;settleFrames=60;}panning=null;canvas.classList.remove('dragging');});
+  canvas.addEventListener('click',e=>{const r=canvas.getBoundingClientRect(),n=hit(e.clientX-r.left,e.clientY-r.top);if(n)openPanel(n.host);else closePanel();});
+  canvas.addEventListener('wheel',e=>{e.preventDefault();const r=canvas.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top,old=scale;scale=Math.max(.4,Math.min(3,scale*(e.deltaY<0?1.1:.9)));panX=mx-(mx-panX)*(scale/old);panY=my-(my-panY)*(scale/old);draw();},{passive:false});
+  document.querySelectorAll('.filter-btn').forEach(btn=>btn.addEventListener('click',()=>{document.querySelectorAll('.filter-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');quickFilter=btn.dataset.filter;closePanel();settleFrames=90;draw();}));
+  const cats=Object.keys(colors);document.getElementById('legend-grid').innerHTML=cats.map(c=>`<div class="legend-item" data-category="${c}"><i class="legend-dot" style="color:${colors[c]};background:${colors[c]}"></i>${c}</div>`).join('');document.querySelectorAll('.legend-item').forEach(item=>item.addEventListener('click',()=>{categoryFilter=categoryFilter===item.dataset.category?null:item.dataset.category;document.querySelectorAll('.legend-item').forEach(i=>i.classList.toggle('active',i.dataset.category===categoryFilter));closePanel();settleFrames=90;draw();}));
+  window.__demo={hover(host){setHover(host);},select(host){setHover(host);openPanel(host);},clear(){hovered=null;closePanel();categoryFilter=null;quickFilter='all';document.querySelectorAll('.filter-btn').forEach(b=>b.classList.toggle('active',b.dataset.filter==='all'));document.querySelectorAll('.legend-item').forEach(i=>i.classList.remove('active'));tooltip.classList.remove('show');draw();}};
+  window.addEventListener('resize',resize);
+  preloadFavs(); resize();
+  </script>
+</body>
+</html>

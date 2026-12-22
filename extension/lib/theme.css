@@ -1,0 +1,45 @@
+/**
+ * lib/theme.css — 共享设计变量（深/浅色主题 + tabGroups 标准色）
+ *
+ * 由 entrypoints/sidepanel/style.css 的 :root 变量块迁出，供所有扩展页面复用。
+ * 消费方在 TS 中先于自己的 style.css import 本文件。
+ */
+
+:root {
+  --bg: #1e1f26;
+  --bg-2: #262833;
+  --bg-hover: #323440;
+  --bg-active: #3a3d4d;
+  --fg: #e6e8ee;
+  --fg-dim: #9aa0b0;
+  --accent: #5b8cff;
+  --accent-soft: rgba(91, 140, 255, 0.18);
+  --danger: #ff6b6b;
+  --warn: #ffc96b;
+  --border: #383b48;
+  --radius: 6px;
+  /* Chrome tabGroups 标准色（用于分组色点） */
+  --tabgroup-grey: #6b7280;
+  --tabgroup-blue: #5b8cff;
+  --tabgroup-red: #ff6b6b;
+  --tabgroup-yellow: #f5c518;
+  --tabgroup-green: #34c759;
+  --tabgroup-pink: #ff8ac2;
+  --tabgroup-purple: #b68cff;
+  --tabgroup-cyan: #4dd0e1;
+  --tabgroup-orange: #ff9f43;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f7f8fa;
+    --bg-2: #ffffff;
+    --bg-hover: #eceef4;
+    --bg-active: #e2e6f2;
+    --fg: #1d1f27;
+    --fg-dim: #6b7180;
+    --accent: #3b6ef5;
+    --accent-soft: rgba(59, 110, 245, 0.12);
+    --border: #dde0e8;
+  }
+}

@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>竖排标签栏 · 设置</title>
+    <style>
+      :root {
+        --bg: #1e1f26;
+        --bg-2: #262833;
+        --fg: #e6e8ee;
+        --fg-dim: #9aa0b0;
+        --accent: #5b8cff;
+        --border: #383b48;
+        --danger: #ff6b6b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          14px/1.6 -apple-system,
+          'PingFang SC',
+          'Microsoft YaHei',
+          'Segoe UI',
+          sans-serif;
+        padding: 32px 20px;
+      }
+      .wrap {
+        max-width: 640px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      .sub {
+        color: var(--fg-dim);
+        font-size: 13px;
+        margin: 0 0 24px;
+      }
+      .card {
+        background: var(--bg-2);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 16px 20px;
+        margin-bottom: 16px;
+      }
+      .card h2 {
+        font-size: 14px;
+        margin: 0 0 12px;
+      }
+      .field {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 6px 0;
+      }
+      .field label {
+        flex: 1;
+      }
+      .field .hint {
+        display: block;
+        color: var(--fg-dim);
+        font-size: 12px;
+      }
+      input[type='number'] {
+        width: 80px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+      }
+      input[type='range'] {
+        width: 200px;
+        accent-color: var(--accent);
+      }
+      textarea {
+        width: 100%;
+        min-height: 90px;
+        margin-top: 6px;
+        padding: 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font: 12px/1.5 monospace;
+      }
+      button {
+        padding: 7px 14px;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 13px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button.danger {
+        color: var(--danger);
+        border-color: var(--danger);
+      }
+      button:hover {
+        filter: brightness(1.1);
+      }
+      .row-btns {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      #saved {
+        color: #5fd38a;
+        opacity: 0;
+        transition: opacity 0.2s;
+        font-size: 13px;
+      }
+      #saved.show {
+        opacity: 1;
+      }
+      .weight-sum {
+        color: var(--fg-dim);
+        font-size: 12px;
+        margin-left: 8px;
+      }
+      select {
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font-size: 13px;
+      }
+      .side-status {
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg-dim);
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .side-status.ok {
+        color: #5fd38a;
+        border-color: rgba(95, 211, 138, 0.45);
+      }
+      .side-status.warn {
+        color: #ffc96b;
+        border-color: rgba(255, 201, 107, 0.55);
+      }
+      .side-status button {
+        margin-top: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>竖排标签栏 · 设置</h1>
+      <p class="sub">热度分 = 时长对数分 + 次数对数分 + 新鲜度衰减，权重可调（保存时自动归一化）。</p>
+
+      <div class="card">
+        <h2>📐 侧边栏位置</h2>
+        <div class="field">
+          <label>
+            面板显示位置
+            <span class="hint">侧边栏左右位置由浏览器自身设置控制（Chrome：外观→侧边栏 / Firefox：侧边栏设置→位置），扩展无法直接移动；保存后会自动检测实际位置</span>
+          </label>
+          <select id="sidePanelPosition">
+            <option value="right">右侧（默认）</option>
+            <option value="left">左侧</option>
+          </select>
+        </div>
+        <div id="side-status" class="side-status"></div>
+      </div>
+
+      <div class="card">
+        <h2>🔥 高频访问统计</h2>
+        <div class="field">
+          <label>
+            侧边栏高频区显示条数
+            <span class="hint">Top N 个最常访问的站点</span>
+          </label>
+          <input type="number" id="topN" min="3" max="30" step="1" />
+        </div>
+        <div class="field">
+          <label>
+            统计活跃时长
+            <span class="hint">关闭后只按访问次数与新鲜度排序</span>
+          </label>
+          <input type="checkbox" id="trackActiveTime" />
+        </div>
+        <div class="field">
+          <label>
+            时长权重 <span class="weight-sum" id="sum"></span>
+            <span class="hint">前台停留时间（对数刻度）</span>
+          </label>
+          <input type="range" id="w-time" min="0" max="100" step="1" />
+        </div>
+        <div class="field">
+          <label>
+            次数权重
+            <span class="hint">切换到该站点的次数（对数刻度）</span>
+          </label>
+          <input type="range" id="w-visits" min="0" max="100" step="1" />
+        </div>
+        <div class="field">
+          <label>
+            新鲜度权重
+            <span class="hint">最近是否还在用（7 天半衰期）</span>
+          </label>
+          <input type="range" id="w-recency" min="0" max="100" step="1" />
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🚫 排除站点</h2>
+        <div class="field">
+          <label>
+            以下 host 不参与统计
+            <span class="hint">每行一个，如 music.youtube.com</span>
+          </label>
+        </div>
+        <textarea id="excluded" placeholder="example.com&#10;youtube.com"></textarea>
+      </div>
+
+      <div class="card">
+        <h2>💾 数据管理</h2>
+        <div class="row-btns">
+          <button id="btn-export">导出统计 JSON</button>
+          <button id="btn-clear" class="danger">清空统计数据</button>
+          <button id="btn-reset">恢复默认设置</button>
+        </div>
+      </div>
+
+      <div class="row-btns">
+        <button id="btn-save" class="primary">保存设置</button>
+        <span id="saved">✓ 已保存</span>
+      </div>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
