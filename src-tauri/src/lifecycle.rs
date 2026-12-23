@@ -35,12 +35,11 @@ pub struct AutostartStatus {
     pub reason: String,
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(target_os = "linux")]
     fn close_keeps_a_recoverable_window_without_a_tray() {
         assert_eq!(on_close_request(), CloseOutcome::Minimize);
     }

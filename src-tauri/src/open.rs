@@ -31,17 +31,21 @@ pub fn validate_urls(urls: &[String]) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_urls(urls: Vec<String>, target: Option<String>) -> Result<OpenOutcome, String> {
     validate_urls(&urls)?;
-    let target = target.as_deref().unwrap_or("system");
-    if target != "system" {
-        launch_browser(Browser::for_target(target)?, &urls)?;
-    } else {
-        for (opened, url) in urls.iter().enumerate() {
-            if let Err(err) = open_system(OsStr::new(url)) {
-                return Err(format!("已提交 {opened}/{} 个链接；{err}", urls.len()));
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = target.as_deref().unwrap_or("system");
+        if target != "system" {
+            launch_browser(Browser::for_target(target)?, &urls)?;
+        } else {
+            for (opened, url) in urls.iter().enumerate() {
+                if let Err(err) = open_system(OsStr::new(url)) {
+                    return Err(format!("已提交 {opened}/{} 个链接；{err}", urls.len()));
+                }
             }
         }
-    }
-    Ok(OpenOutcome { opened: urls.len() })
+        Ok(OpenOutcome { opened: urls.len() })
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[cfg(test)]

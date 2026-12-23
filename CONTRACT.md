@@ -167,8 +167,9 @@
 15. `set_launch_at_login` — JS: `{ enabled: boolean }` → `void`
 16. `detect_browsers` — JS: `{ apps: string[] }` → `string[]`
 17. `open_ext_page` — JS: `{ app: string, url: string }` → `void`
-18. `reveal_in_finder` — JS: `{ path: string }` → `void`
+18. `reveal_build_directory` — JS: `{ path: string }` → `void`
 19. `reveal_data_dir` — JS: `{}` → `void`
+20. `quit_app` — JS: `{}` → `void`；结束活跃采集会话并退出桌面进程。
 
 ### 5.2 Events（后端 → 前端）
 

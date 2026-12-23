@@ -98,6 +98,10 @@ mod tests {
             desktop_exec(Path::new("/apps/Tab Slimmer 100%.AppImage")).unwrap(),
             "\"/apps/Tab Slimmer 100%%.AppImage\""
         );
+        assert_eq!(
+            desktop_exec(Path::new(r#"/apps/Tab\Slimmer"$`.AppImage"#)).unwrap(),
+            r#""/apps/Tab\\\\Slimmer\\"\\$\\`.AppImage""#
+        );
         assert!(desktop_exec(Path::new("/tmp/line\nbreak")).is_err());
     }
 }

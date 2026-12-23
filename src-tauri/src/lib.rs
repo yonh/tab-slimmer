@@ -259,9 +259,13 @@ fn quit_app(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn reveal_data_dir(app: tauri::AppHandle) -> Result<(), String> {
-    let path = data_dir(&app)?;
-    browsers::open_directory(&path)
+async fn reveal_data_dir(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = data_dir(&app)?;
+        browsers::open_directory(&path)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 fn notify_settings_changed(

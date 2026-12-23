@@ -232,9 +232,16 @@ pub(crate) fn launch_browser(choices: &[Browser], urls: &[String]) -> Result<(),
 
 #[tauri::command]
 pub async fn detect_browsers(apps: Vec<String>) -> Vec<String> {
-    apps.into_iter()
-        .filter(|app| Browser::from_app(app).and_then(browser_launcher).is_some())
-        .collect()
+    tauri::async_runtime::spawn_blocking(move || {
+        apps.into_iter()
+            .filter(|app| Browser::from_app(app).and_then(browser_launcher).is_some())
+            .collect()
+    })
+    .await
+    .unwrap_or_else(|err| {
+        eprintln!("检测浏览器任务失败：{err}");
+        Vec::new()
+    })
 }
 
 fn allowed_extension_browser(app: &str, url: &str) -> Result<Browser, String> {
@@ -246,12 +253,16 @@ fn allowed_extension_browser(app: &str, url: &str) -> Result<Browser, String> {
 #[tauri::command]
 pub async fn open_ext_page(app: String, url: String) -> Result<(), String> {
     let browser = allowed_extension_browser(&app, &url)?;
-    launch_browser(&[browser], &[url])
+    tauri::async_runtime::spawn_blocking(move || launch_browser(&[browser], &[url]))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
 pub async fn reveal_build_directory(path: String) -> Result<(), String> {
-    open_directory(Path::new(&path))
+    tauri::async_runtime::spawn_blocking(move || open_directory(Path::new(&path)))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 pub(crate) fn open_directory(path: &Path) -> Result<(), String> {
@@ -365,6 +376,19 @@ pub(crate) fn open_system(path_or_url: &OsStr) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_names_do_not_accept_paths_or_unknown_values() {
+        for invalid in [
+            "../etc/passwd",
+            r"..\Firefox",
+            "/Applications/Firefox.app",
+            "Safari",
+            "",
+        ] {
+            assert_eq!(Browser::from_app(invalid), None, "{invalid:?}");
+        }
+    }
 
     #[test]
     fn only_known_browser_extension_pages_are_allowed() {
