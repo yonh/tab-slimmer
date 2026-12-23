@@ -1,6 +1,6 @@
 /** icons.ts — lucide 具名图标 → 内联 SVG（tree-shake，无字体，无外部请求） */
 import {
-  PanelsTopLeft, AppWindow, Pin, PinOff, Settings, Search, X, Check, Copy, Folder, Volume2, Lock, LockOpen, Globe, ChevronDown, ChevronRight,
+  PanelsTopLeft, PanelLeft, PanelTop, AppWindow, Pin, PinOff, Settings, Search, X, Check, Copy, Folder, Volume2, Lock, LockOpen, Globe, ChevronDown, ChevronRight,
   Clock, RotateCcw, ExternalLink, ShieldAlert, ShieldCheck, RefreshCw, CircleAlert, CircleCheck,
   Play, Pause, ListTree, Archive, History, Layers, Info, Database, Zap, SquareArrowOutUpRight, Locate, Moon,
 } from 'lucide';
@@ -14,7 +14,7 @@ const MAP: Record<string, LucideNode> = {
   clock: Clock, reopen: RotateCcw, external: ExternalLink, shieldAlert: ShieldAlert, shieldCheck: ShieldCheck,
   refresh: RefreshCw, error: CircleAlert, ok: CircleCheck, play: Play, pause: Pause, tabs: ListTree,
   archive: Archive, history: History, layers: Layers, info: Info, database: Database, zap: Zap,
-  locate: Locate, open: SquareArrowOutUpRight,
+  locate: Locate, open: SquareArrowOutUpRight, panelLeft: PanelLeft, panelTop: PanelTop,
   chevronDown: ChevronDown, chevronRight: ChevronRight, moon: Moon,
 };
 

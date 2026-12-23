@@ -298,17 +298,35 @@ export function renderLiveList(s: AppState): string {
   const visibleCount = groups.reduce((sum, group) => sum + group.windows.reduce((n, window) => n + window.tabs.length, 0), 0);
   const nowSec = Math.floor(Date.now() / 1000);
   const noWindowSelected = groups.some((group) => group.windows.length === 0 && Object.hasOwn(s.liveWindowExclusions, group.sessionId));
-  let html = '<div class="live-toolbar"><nav class="seg live-browser-tabs" role="tablist" aria-label="按浏览器筛选当前标签">' +
-    '<button type="button" role="tab" class="live-browser-tab' + (s.liveBrowserFilter === '' ? ' active' : '') + '" aria-selected="' + (s.liveBrowserFilter === '') + '" data-act="filter-live-browser" data-browser="">' + renderIcon('browser', 12) + '全部 (' + total + ')</button>';
+  const vertical = s.liveBrowserLayout === 'vertical';
   const products = [...LIVE_BROWSER_PRODUCTS];
   if ((counts.get('chrome_family') ?? 0) > 0) products.push('chrome_family');
-  for (const browser of products) {
+  const browserTabButton = (browser: string, label: string, count: number, iconHtml: string) => {
     const active = s.liveBrowserFilter === browser;
-    html += '<button type="button" role="tab" class="live-browser-tab' + (active ? ' active' : '') + '" aria-selected="' + active + '" data-act="filter-live-browser" data-browser="' + browser + '">' +
-      renderBrowserMark(browser) + esc(LIVE_BROWSER_PRODUCT_LABEL[browser]) + ' (' + (counts.get(browser) ?? 0) + ')</button>';
-  }
-  html += '</nav><label class="search-box live-search">' + renderIcon('search', 13) +
-    '<input type="search" data-input="live-query" placeholder="搜索当前标签" aria-label="搜索当前标签" value="' + esc(s.liveQuery) + '" /></label></div>';
+    const fullLabel = label + ' (' + count + ')';
+    return '<button type="button" role="tab" class="live-browser-tab' + (active ? ' active' : '') +
+      '" aria-selected="' + active + '" aria-label="' + esc(fullLabel) + '" title="' + esc(fullLabel) +
+      '" data-act="filter-live-browser" data-browser="' + esc(browser) + '">' +
+      iconHtml +
+      (vertical
+        ? '<span class="live-rail-count">' + count + '</span>'
+        : esc(fullLabel)) +
+      '</button>';
+  };
+  const navHtml = '<nav class="seg live-browser-tabs' + (vertical ? ' vertical' : '') +
+    '" role="tablist"' + (vertical ? ' aria-orientation="vertical"' : '') + ' aria-label="按浏览器筛选当前标签">' +
+    browserTabButton('', '全部', total, renderIcon('browser', vertical ? 15 : 12)) +
+    products.map((browser) => browserTabButton(browser, LIVE_BROWSER_PRODUCT_LABEL[browser], counts.get(browser) ?? 0, renderBrowserMark(browser))).join('') +
+    '</nav>';
+  const searchHtml = '<label class="search-box live-search">' + renderIcon('search', 13) +
+    '<input type="search" data-input="live-query" placeholder="搜索当前标签" aria-label="搜索当前标签" value="' + esc(s.liveQuery) + '" /></label>';
+  const toggleTitle = vertical ? '切换为横向浏览器栏' : '切换为竖向浏览器栏';
+  const layoutToggleHtml = '<button type="button" class="live-layout-toggle' + (vertical ? ' active' : '') +
+    '" data-act="toggle-live-browser-layout" aria-label="' + toggleTitle + '" aria-pressed="' + vertical +
+    '" title="' + toggleTitle + '">' + renderIcon(vertical ? 'panelTop' : 'panelLeft', 14) + '</button>';
+  let html = vertical
+    ? '<div class="live-toolbar vertical">' + searchHtml + layoutToggleHtml + '</div><div class="live-body">' + navHtml
+    : '<div class="live-toolbar">' + navHtml + searchHtml + layoutToggleHtml + '</div>';
   const selectedBrowser = s.liveBrowserFilter ? LIVE_BROWSER_PRODUCT_LABEL[s.liveBrowserFilter] : '全部浏览器';
   html += '<div class="list" data-list="live" role="tabpanel" aria-label="' + esc(selectedBrowser) + '当前标签">';
   if (visibleCount === 0) {
@@ -363,7 +381,7 @@ export function renderLiveList(s: AppState): string {
       }
     }
   }
-  html += '</div>';
+  html += vertical ? '</div></div>' : '</div>';
   return html;
 }
 

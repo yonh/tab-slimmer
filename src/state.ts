@@ -9,9 +9,27 @@ import { DEFAULT_AUTOCLOSE } from './normalize';
 
 export type TabName = 'archive' | 'log' | 'live';
 export type TabCloseMode = 'animated' | 'instant';
+export type LiveBrowserLayout = 'horizontal' | 'vertical';
 
 const TAB_CLOSE_MODE_KEY = 'tab-slimmer-close-mode';
 const CONTROLBAR_COLLAPSED_KEY = 'tab-slimmer-controlbar-collapsed';
+const LIVE_BROWSER_LAYOUT_KEY = 'tab-slimmer-live-browser-layout';
+
+export function loadLiveBrowserLayout(): LiveBrowserLayout {
+  try {
+    return localStorage.getItem(LIVE_BROWSER_LAYOUT_KEY) === 'vertical' ? 'vertical' : 'horizontal';
+  } catch {
+    return 'horizontal';
+  }
+}
+
+export function saveLiveBrowserLayout(layout: LiveBrowserLayout): void {
+  try {
+    localStorage.setItem(LIVE_BROWSER_LAYOUT_KEY, layout);
+  } catch {
+    // 忽略写入失败：刷新后回退默认横向布局
+  }
+}
 
 export function loadControlbarCollapsed(): boolean {
   try {
@@ -85,6 +103,7 @@ export interface AppState {
 
   filter: ArchiveFilterState;
   liveBrowserFilter: LiveBrowserProduct | '';
+  liveBrowserLayout: LiveBrowserLayout;
   liveWindowExclusions: Record<string, number[]>;
   liveQuery: string;
   logQuery: string;
@@ -125,6 +144,7 @@ export function createInitialState(tauri: boolean): AppState {
     summaryError: '',
     filter: { query: '', range: 'all', browser: '' as BrowserKind | '', autoclosedOnly: false },
     liveBrowserFilter: '',
+    liveBrowserLayout: loadLiveBrowserLayout(),
     liveWindowExclusions: {},
     liveQuery: '',
     logQuery: '',

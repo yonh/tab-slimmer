@@ -7,7 +7,7 @@ import './app.css';
 import type {
   AppInfo, AutocloseSettingsPatch, AutostartStatus, ExtEventPayload, ExtStatusInfo, LiveStatePayload,
 } from './types';
-import { createInitialState, saveControlbarCollapsed, saveTabCloseMode, type AppState, type ClosingTabState, type TabCloseMode, type TabName } from './state';
+import { createInitialState, saveControlbarCollapsed, saveLiveBrowserLayout, saveTabCloseMode, type AppState, type ClosingTabState, type TabCloseMode, type TabName } from './state';
 import { Store } from './store';
 import { api, errText, isTauri } from './tapi';
 import { parseExtEvent, subscribeAll } from './events';
@@ -1082,6 +1082,13 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       store.update({ liveBrowserFilter: (el.dataset.browser || '') as AppState['liveBrowserFilter'] });
       scheduleRender();
       return;
+    case 'toggle-live-browser-layout': {
+      const next = s.liveBrowserLayout === 'vertical' ? 'horizontal' : 'vertical';
+      saveLiveBrowserLayout(next);
+      store.update({ liveBrowserLayout: next });
+      scheduleRender();
+      return;
+    }
     case 'filter-live-window': {
       const session = el.dataset.session || '';
       if (!session) return;

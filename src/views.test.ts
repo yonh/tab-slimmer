@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialState } from './state';
-import { renderArchiveList, renderControlbar, renderCloseModeBlock, renderLiveTabRow, renderLogList, renderSettingsModal, renderTabsBar } from './views';
+import { renderArchiveList, renderControlbar, renderCloseModeBlock, renderLiveList, renderLiveTabRow, renderLogList, renderSettingsModal, renderTabsBar } from './views';
 import type { LiveTab } from './types';
 
 function makeTab(overrides: Partial<LiveTab> = {}): LiveTab {
@@ -266,5 +266,43 @@ describe('sleep and archive presentation', () => {
     expect(renderSettingsModal(s)).toMatch(/data-act="save-whitelist" disabled/);
     s.acLoadState = 'ready';
     expect(renderSettingsModal(s)).toMatch(/data-act="save-whitelist">/);
+  });
+});
+
+describe('live browser selector layout toggle', () => {
+  function liveState(layout: 'horizontal' | 'vertical') {
+    const s = createInitialState(true);
+    s.liveBrowserLayout = layout;
+    s.connections = {
+      s1: {
+        type: 'live_state',
+        connection_session_id: 's1',
+        browser: 'firefox',
+        lean_allowed: false,
+        paused: false,
+        grace_remaining_secs: 0,
+        tabs: [makeTab()],
+      },
+    };
+    return s;
+  }
+
+  it('keeps browser tabs inline in horizontal mode with a right-side toggle button', () => {
+    const html = renderLiveList(liveState('horizontal'));
+    expect(html).toContain('data-act="toggle-live-browser-layout"');
+    expect(html).toContain('aria-label="切换为竖向浏览器栏"');
+    expect(html).toContain('Firefox (1)');
+    expect(html).not.toContain('class="live-body"');
+    expect(html).not.toContain('aria-orientation="vertical"');
+  });
+
+  it('moves browser tabs into a vertical left rail with accessible labels and counts', () => {
+    const html = renderLiveList(liveState('vertical'));
+    expect(html).toContain('aria-label="切换为横向浏览器栏"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('class="live-body"');
+    expect(html).toContain('aria-orientation="vertical"');
+    expect(html).toContain('aria-label="Firefox (1)"');
+    expect(html).toContain('<span class="live-rail-count">1</span>');
   });
 });
