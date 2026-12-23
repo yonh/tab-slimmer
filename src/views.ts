@@ -492,7 +492,7 @@ export function renderSettingsModal(s: AppState): string {
   html += '<div data-block="info">' + renderInfoBlock(s) + '</div>';
 
   html += '</div>'; // modal-body
-  html += '<div class="modal-foot"><button type="button" class="btn" data-act="close-modal">关闭</button></div>';
+  html += '<div class="modal-foot"><button type="button" class="btn-ghost" data-act="quit-app">退出并停止采集</button><button type="button" class="btn" data-act="close-modal">关闭</button></div>';
   html += '</div></div>';
   void info;
   return html;
@@ -527,7 +527,7 @@ export function renderInfoBlock(s: AppState): string {
   html += '<div class="kv"><span class="k">WS 监听</span><span class="v">' + esc(a.ws_addr || '—') + '</span></div>';
   html += '<div class="kv"><span class="k">数据目录</span><span class="v">' + esc(a.data_dir || '—') + '</span></div>';
   html += '<div class="kv"><span class="k">数据库文件</span><span class="v">' + esc(a.db_path || '—') + '</span></div>';
-  html += '<div class="row-actions" style="margin-top:6px"><button type="button" class="btn small" data-act="reveal-data-dir">' + renderIcon('folder', 12) + '在 Finder 打开数据目录</button>' +
+  html += '<div class="row-actions" style="margin-top:6px"><button type="button" class="btn small" data-act="reveal-data-dir">' + renderIcon('folder', 12) + '打开数据目录</button>' +
     '<button type="button" class="btn-ghost small" data-act="retry-info">' + renderIcon('refresh', 12) + '刷新</button></div>';
   return html;
 }

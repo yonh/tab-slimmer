@@ -1,7 +1,7 @@
 /**
  * lifecycle.rs — 窗口/进程生命周期决策与登录自启动能力（票据 04，spec「Recording Coverage」）
  *
- * - 关闭主窗口只隐藏到托盘，采集继续；托盘菜单「退出」才停止。
+ * - 关闭主窗口时保留后台采集：Linux 最小化，其他平台隐藏到托盘。
  *   on_close_request 是纯决策 seam，供 lib.rs 的窗口事件与单测共用。
  * - 登录自启动：真实能力由 tauri-plugin-autostart 提供（lib.rs 命令），
  *   本文件只保留 UI 所需的可序列化状态结构与关闭决策。
@@ -13,14 +13,17 @@ use serde::Serialize;
 pub enum CloseOutcome {
     /// 隐藏到托盘，采集继续（spec：关闭窗口不停止记录）
     HideToTray,
-    /// 真正退出（仅托盘菜单「退出」路径，不走本决策）
-    #[allow(dead_code)]
-    Quit,
+    /// 保留任务栏入口；Linux 不保证桌面提供托盘。
+    Minimize,
 }
 
-/// 窗口关闭一律隐藏到托盘；永不因关窗停止采集。
+/// 关闭不停止采集，而且在没有托盘入口的 Linux 桌面仍能复原窗口。
 pub fn on_close_request() -> CloseOutcome {
-    CloseOutcome::HideToTray
+    if cfg!(target_os = "linux") {
+        CloseOutcome::Minimize
+    } else {
+        CloseOutcome::HideToTray
+    }
 }
 
 /// 自启动状态的可观察结构（设置页展示；由 lib.rs 用 autostart 插件如实填充）。
@@ -30,4 +33,14 @@ pub struct AutostartStatus {
     pub supported: bool,
     pub enabled: bool,
     pub reason: String,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_keeps_a_recoverable_window_without_a_tray() {
+        assert_eq!(on_close_request(), CloseOutcome::Minimize);
+    }
 }

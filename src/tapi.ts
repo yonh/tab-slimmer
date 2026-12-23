@@ -59,7 +59,8 @@ export const api = {
   setLaunchAtLogin: (enabled: boolean) => invokeCore<void>('set_launch_at_login', { enabled }),
   detectBrowsers: (apps: string[]) => invokeCore<string[]>('detect_browsers', { apps }),
   openExtPage: (app: string, url: string) => invokeCore<void>('open_ext_page', { app, url }),
-  revealInFinder: (path: string) => invokeCore<void>('reveal_in_finder', { path }),
+  revealBuildDirectory: (path: string) => invokeCore<void>('reveal_build_directory', { path }),
+  quit: () => invokeCore<void>('quit_app'),
   revealDataDir: () => invokeCore<void>('reveal_data_dir'),
 };
 
