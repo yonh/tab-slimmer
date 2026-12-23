@@ -371,6 +371,65 @@ fn patch_fn(
     patch(conn, p, now)
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_EPOCH_DIFF_SECS: i64 = 11_644_473_600;
+#[cfg(any(windows, test))]
+const WINDOWS_TICKS_PER_SEC: u64 = 10_000_000;
+
+#[cfg(any(windows, test))]
+fn unix_secs_to_windows_ticks(secs: i64) -> Option<u64> {
+    let win_secs = secs.checked_add(WINDOWS_EPOCH_DIFF_SECS)?;
+    u64::try_from(win_secs)
+        .ok()?
+        .checked_mul(WINDOWS_TICKS_PER_SEC)
+}
+
+#[cfg(any(windows, test))]
+fn windows_ticks_to_unix_secs(ticks: u64) -> Option<i64> {
+    let win_secs = i64::try_from(ticks / WINDOWS_TICKS_PER_SEC).ok()?;
+    win_secs.checked_sub(WINDOWS_EPOCH_DIFF_SECS)
+}
+
+#[cfg(windows)]
+fn windows_local_day_start(now: i64) -> Option<i64> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+        TzSpecificLocalTimeToSystemTime,
+    };
+
+    let ticks = unix_secs_to_windows_ticks(now)?;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut midnight_utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut midnight_ft: FILETIME = unsafe { std::mem::zeroed() };
+    unsafe {
+        if FileTimeToSystemTime(&ft, &mut utc) == 0 {
+            return None;
+        }
+        if SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 {
+            return None;
+        }
+        local.wHour = 0;
+        local.wMinute = 0;
+        local.wSecond = 0;
+        local.wMilliseconds = 0;
+        if TzSpecificLocalTimeToSystemTime(std::ptr::null(), &local, &mut midnight_utc) == 0 {
+            return None;
+        }
+        if SystemTimeToFileTime(&midnight_utc, &mut midnight_ft) == 0 {
+            return None;
+        }
+    }
+    let midnight_ticks =
+        (u64::from(midnight_ft.dwHighDateTime) << 32) | u64::from(midnight_ft.dwLowDateTime);
+    windows_ticks_to_unix_secs(midnight_ticks).filter(|&day| day > 0)
+}
+
 pub fn local_day_start_or_fallback(now: i64) -> i64 {
     #[cfg(unix)]
     unsafe {
@@ -386,6 +445,10 @@ pub fn local_day_start_or_fallback(now: i64) -> i64 {
         if day > 0 {
             return day;
         }
+    }
+    #[cfg(windows)]
+    if let Some(day) = windows_local_day_start(now) {
+        return day;
     }
     now - 86_400
 }
@@ -539,5 +602,16 @@ mod tests {
         assert_eq!(searched.matched_count, 1);
         assert_eq!(searched.recent.len(), 1);
         assert_eq!(searched.recent[0].title, "Special Needle");
+    }
+
+    #[test]
+    fn windows_filetime_epoch_conversion_roundtrips_and_guards_overflow() {
+        assert_eq!(unix_secs_to_windows_ticks(0), Some(116_444_736_000_000_000));
+        assert_eq!(windows_ticks_to_unix_secs(116_444_736_000_000_000), Some(0));
+        let sample = 1_766_476_634_i64;
+        let ticks = unix_secs_to_windows_ticks(sample).unwrap();
+        assert_eq!(windows_ticks_to_unix_secs(ticks), Some(sample));
+        assert_eq!(unix_secs_to_windows_ticks(-WINDOWS_EPOCH_DIFF_SECS - 1), None);
+        assert_eq!(unix_secs_to_windows_ticks(i64::MAX), None);
     }
 }

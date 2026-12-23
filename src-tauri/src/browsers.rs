@@ -172,6 +172,65 @@ fn browser_launcher(browser: Browser) -> Option<Launcher> {
     Some(Launcher::new("/usr/bin/open", &["-a", app.to_str()?]))
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn expand_windows_env_vars(
+    input: &str,
+    lookup_env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('%') {
+            let name = &after_start[..end];
+            if name.is_empty() || name.contains(['\\', '/']) {
+                out.push('%');
+                rest = after_start;
+                continue;
+            }
+            let val = lookup_env(name)?;
+            out.push_str(&val);
+            rest = &after_start[end + 1..];
+        } else {
+            out.push('%');
+            out.push_str(after_start);
+            return Some(out);
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_windows_app_path(
+    raw: &str,
+    lookup_env: impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    let mut value = raw.trim();
+    if let Some(inner) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        value = inner.trim();
+    }
+    if value.is_empty() {
+        return None;
+    }
+    let expanded = expand_windows_env_vars(value, lookup_env)?;
+    let trimmed = expanded.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(trimmed))
+}
+
+#[cfg(target_os = "windows")]
+fn lookup_env_case_insensitive(name: &str) -> Option<String> {
+    std::env::vars_os().find_map(|(key, val)| {
+        key.to_str()
+            .filter(|k| k.eq_ignore_ascii_case(name))
+            .and_then(|_| val.into_string().ok())
+    })
+}
+
 #[cfg(target_os = "windows")]
 fn browser_launcher(browser: Browser) -> Option<Launcher> {
     use winreg::{enums::*, RegKey};
@@ -188,7 +247,8 @@ fn browser_launcher(browser: Browser) -> Option<Launcher> {
                 .open_subkey_with_flags(&key, KEY_READ | view)
                 .and_then(|entry| entry.get_value::<std::ffi::OsString, _>(""))
                 .ok()
-                .map(PathBuf::from);
+                .and_then(|raw| raw.into_string().ok())
+                .and_then(|raw| normalize_windows_app_path(&raw, lookup_env_case_insensitive));
             if let Some(path) = path.filter(|path| is_executable(path)) {
                 return Some(Launcher::new(path, &[]));
             }
@@ -431,5 +491,80 @@ mod tests {
     fn directory_open_rejects_a_file() {
         let file = tempfile::NamedTempFile::new().unwrap();
         assert_eq!(open_directory(file.path()).unwrap_err(), "该路径不是目录");
+    }
+
+    #[test]
+    fn normalize_windows_app_path_handles_quotes_env_and_invalid_values() {
+        let lookup = |name: &str| match name.to_ascii_lowercase().as_str() {
+            "programfiles" => Some(r"C:\Program Files".to_string()),
+            "programfiles(x86)" => Some(r"C:\Program Files (x86)".to_string()),
+            "localappdata" => Some(r"C:\Users\Alice\AppData\Local".to_string()),
+            "self" => Some("%SELF%".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            normalize_windows_app_path(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                lookup
+            ),
+            Some(PathBuf::from(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            ))
+        );
+        assert_eq!(
+            normalize_windows_app_path(
+                r#"  "  C:\Program Files\Google\Chrome\Application\chrome.exe  "  "#,
+                lookup
+            ),
+            Some(PathBuf::from(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            ))
+        );
+        assert_eq!(
+            normalize_windows_app_path(
+                r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+                lookup
+            ),
+            Some(PathBuf::from(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            ))
+        );
+        assert_eq!(
+            normalize_windows_app_path(
+                r#""%localappdata%\Google\Chrome\Application\chrome.exe""#,
+                lookup
+            ),
+            Some(PathBuf::from(
+                r"C:\Users\Alice\AppData\Local\Google\Chrome\Application\chrome.exe"
+            ))
+        );
+        assert_eq!(
+            normalize_windows_app_path(
+                r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+                lookup
+            ),
+            Some(PathBuf::from(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            ))
+        );
+        // Single-pass expansion prevents infinite recursion when values contain '%'.
+        assert_eq!(
+            normalize_windows_app_path(r"%SELF%\chrome.exe", lookup),
+            Some(PathBuf::from(r"%SELF%\chrome.exe"))
+        );
+        // Unresolved %VAR% placeholders are rejected so browser detection falls through safely.
+        assert_eq!(
+            normalize_windows_app_path(r"%UNKNOWN%\chrome.exe", lookup),
+            None
+        );
+        // Lone '%' or '%' separated by path separators are left intact.
+        assert_eq!(
+            normalize_windows_app_path(r"C:\a%b\c%d\chrome.exe", lookup),
+            Some(PathBuf::from(r"C:\a%b\c%d\chrome.exe"))
+        );
+        // Empty, whitespace-only, and empty quoted strings are rejected.
+        for empty in ["", "   ", r#""""#, r#"  "   "  "#] {
+            assert_eq!(normalize_windows_app_path(empty, lookup), None, "{empty:?}");
+        }
     }
 }
