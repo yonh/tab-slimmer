@@ -1291,9 +1291,6 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       scheduleRender();
       return;
     }
-    case 'automation-off':
-      if (s.ac.enabled || s.ac.sleep_enabled) await saveAutoclose({ enabled: false, sleep_enabled: false });
-      return;
     case 'pause': {
       const min = Number(el.dataset.min) || 30;
       const until = Math.floor(Date.now() / 1000) + min * 60;

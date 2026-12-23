@@ -63,7 +63,6 @@ export function renderControlbar(s: AppState): string {
   const disabled = !s.tauri;
   const acDisabled = disabled || s.acLoadState !== 'ready' || s.acSaving;
   const paused = s.ac.paused_until * 1000 > Date.now();
-  const allOff = !s.ac.enabled && !s.ac.sleep_enabled;
   const unauthorized = s.ac.allowed_browsers.length === 0;
   const mode = (label: string, action: 'archive' | 'sleep', checked: boolean, current: number) => {
     const help = unauthorized && !checked ? '请先授权至少一个浏览器'
@@ -83,9 +82,6 @@ export function renderControlbar(s: AppState): string {
 
   let html = '<section class="controlbar' + (disabled ? ' disabled' : '') + '" aria-label="标签自动化控制条">';
   html += '<div class="automation-modes">' +
-    '<button type="button" class="btn small automation-off' + (allOff && !acDisabled ? ' active' : '') +
-    '" data-act="automation-off" aria-label="关闭全部自动化" title="同时关闭自动休眠和自动归档，不关闭任何标签" aria-pressed="' +
-    (allOff && !acDisabled) + '"' + (acDisabled ? ' disabled' : '') + '>关闭自动化</button>' +
     mode('自动休眠', 'sleep', s.ac.sleep_enabled, s.ac.sleep_after_seconds) +
     mode('自动归档', 'archive', s.ac.enabled, s.ac.after_seconds) + '</div>';
 

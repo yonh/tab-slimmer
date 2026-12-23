@@ -180,11 +180,11 @@ describe('pagination totals and tab badges', () => {
 
 describe('top automation modes', () => {
   const ready = () => ({ ...createInitialState(true), acLoadState: 'ready' as const });
-  it('offers independent accessible switches and one off control', () => {
+  it('offers independent accessible switches without a redundant all-off button', () => {
     const s = ready();
     s.ac = { ...s.ac, enabled: true, sleep_enabled: true, after_seconds: 300, sleep_after_seconds: 60, allowed_browsers: ['firefox'] };
     const html = renderControlbar(s);
-    expect(html).toContain('aria-label="关闭全部自动化"');
+    expect(html).not.toContain('data-act="automation-off"');
     expect(html).toContain('data-act="toggle-sleep" checked');
     expect(html).toContain('data-act="toggle-archive" checked');
     expect(html).toContain('aria-label="自动休眠闲置时长"');
