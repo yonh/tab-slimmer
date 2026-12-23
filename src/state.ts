@@ -11,6 +11,23 @@ export type TabName = 'archive' | 'log' | 'live';
 export type TabCloseMode = 'animated' | 'instant';
 
 const TAB_CLOSE_MODE_KEY = 'tab-slimmer-close-mode';
+const CONTROLBAR_COLLAPSED_KEY = 'tab-slimmer-controlbar-collapsed';
+
+export function loadControlbarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(CONTROLBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveControlbarCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(CONTROLBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+  } catch {
+    // 忽略写入失败：刷新后回退默认展开状态
+  }
+}
 
 export function loadTabCloseMode(): TabCloseMode {
   try {
@@ -72,6 +89,7 @@ export interface AppState {
   liveQuery: string;
   logQuery: string;
   collapsedLiveBrowsers: string[];
+  controlbarCollapsed: boolean;
   freezingProgress: Record<string, { done: number; total: number }>;
   closingTabs: Record<string, ClosingTabState>;
   tabCloseMode: TabCloseMode;
@@ -111,6 +129,7 @@ export function createInitialState(tauri: boolean): AppState {
     liveQuery: '',
     logQuery: '',
     collapsedLiveBrowsers: [],
+    controlbarCollapsed: loadControlbarCollapsed(),
     freezingProgress: {},
     closingTabs: {},
     tabCloseMode: loadTabCloseMode(),

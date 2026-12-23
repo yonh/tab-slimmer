@@ -64,6 +64,7 @@ export function renderControlbar(s: AppState): string {
   const acDisabled = disabled || s.acLoadState !== 'ready' || s.acSaving;
   const paused = s.ac.paused_until * 1000 > Date.now();
   const unauthorized = s.ac.allowed_browsers.length === 0;
+  const collapsed = s.controlbarCollapsed;
   const mode = (label: string, action: 'archive' | 'sleep', checked: boolean, current: number) => {
     const help = unauthorized && !checked ? '请先授权至少一个浏览器'
       : action === 'sleep' ? '卸载后台页面以释放内存，保留标签；点击标签可恢复'
@@ -79,34 +80,43 @@ export function renderControlbar(s: AppState): string {
         '<option value="' + secs + '"' + (current === secs ? ' selected' : '') + '>' + esc(formatDuration(secs).replace(' ', '')) + '</option>'
       ).join('') + '</select></label></div>';
   };
+  const pausedBadge = paused
+    ? '<span class="paused-badge">已暂停 · 剩余 ' + esc(formatRemaining(Math.max(0, Math.ceil((s.ac.paused_until * 1000 - Date.now()) / 1000)))) + '</span>'
+    : '';
+  const toggleLabel = collapsed ? '展开授权与暂停' : '收起授权与暂停';
 
-  let html = '<section class="controlbar' + (disabled ? ' disabled' : '') + '" aria-label="标签自动化控制条">';
+  let html = '<section class="controlbar' + (disabled ? ' disabled' : '') + (collapsed ? ' collapsed' : '') + '" aria-label="标签自动化控制条">';
   html += '<div class="automation-modes">' +
     mode('自动休眠', 'sleep', s.ac.sleep_enabled, s.ac.sleep_after_seconds) +
-    mode('自动归档', 'archive', s.ac.enabled, s.ac.after_seconds) + '</div>';
+    mode('自动归档', 'archive', s.ac.enabled, s.ac.after_seconds) +
+    (collapsed ? pausedBadge : '') +
+    '<button type="button" class="controlbar-toggle" data-act="toggle-controlbar" aria-expanded="' + (!collapsed) +
+    '" aria-label="' + toggleLabel + '" title="' + toggleLabel + '">' +
+    '<span>' + (collapsed ? '展开' : '收起') + '</span>' +
+    renderIcon(collapsed ? 'chevronRight' : 'chevronDown', 13) +
+    '</button></div>';
 
-  // 浏览器授权
-  html += '<div class="controlgroup" role="group" aria-label="授权浏览器"><span class="label">授权</span>';
-  for (const b of BROWSER_KINDS) {
-    const checked = s.ac.allowed_browsers.includes(b);
-    html += '<label class="checkbox' + (checked ? ' checked' : '') + '"><input type="checkbox" data-act="toggle-browser" data-browser="' + b + '" value="' + b + '"' + (checked ? ' checked' : '') + (acDisabled ? ' disabled' : '') + ' /> ' + esc(BROWSER_LABEL[b]) + '</label>';
-  }
-  html += '</div>';
+  if (!collapsed) {
+    // 浏览器授权
+    html += '<div class="controlgroup" role="group" aria-label="授权浏览器"><span class="label">授权</span>';
+    for (const b of BROWSER_KINDS) {
+      const checked = s.ac.allowed_browsers.includes(b);
+      html += '<label class="checkbox' + (checked ? ' checked' : '') + '"><input type="checkbox" data-act="toggle-browser" data-browser="' + b + '" value="' + b + '"' + (checked ? ' checked' : '') + (acDisabled ? ' disabled' : '') + ' /> ' + esc(BROWSER_LABEL[b]) + '</label>';
+    }
+    html += '</div>';
 
-  // 暂停（暂停中仍允许重新设置 30 分钟 / 1 小时或点恢复）
-  html += '<div class="controlgroup" role="group" aria-label="暂停"><span class="label">暂停</span>' +
-    '<button type="button" class="pause-btn" data-act="pause" data-min="30"' + (acDisabled ? ' disabled' : '') + '>30 分钟</button>' +
-    '<button type="button" class="pause-btn" data-act="pause" data-min="60"' + (acDisabled ? ' disabled' : '') + '>1 小时</button>' +
-    '<button type="button" class="pause-btn" data-act="resume"' + (acDisabled || !paused ? ' disabled' : '') + '>恢复</button>' +
-    '</div>';
+    // 暂停（暂停中仍允许重新设置 30 分钟 / 1 小时或点恢复）
+    html += '<div class="controlgroup" role="group" aria-label="暂停"><span class="label">暂停</span>' +
+      '<button type="button" class="pause-btn" data-act="pause" data-min="30"' + (acDisabled ? ' disabled' : '') + '>30 分钟</button>' +
+      '<button type="button" class="pause-btn" data-act="pause" data-min="60"' + (acDisabled ? ' disabled' : '') + '>1 小时</button>' +
+      '<button type="button" class="pause-btn" data-act="resume"' + (acDisabled || !paused ? ' disabled' : '') + '>恢复</button>' +
+      '</div>';
 
-  if (s.ac.enabled && s.ac.sleep_enabled && s.ac.sleep_after_seconds >= s.ac.after_seconds) {
-    html += '<span class="automation-hint">归档先到期时会直接归档；缩短休眠时间可先休眠。</span>';
-  }
+    if (s.ac.enabled && s.ac.sleep_enabled && s.ac.sleep_after_seconds >= s.ac.after_seconds) {
+      html += '<span class="automation-hint">归档先到期时会直接归档；缩短休眠时间可先休眠。</span>';
+    }
 
-  if (paused) {
-    const left = Math.max(0, Math.ceil((s.ac.paused_until * 1000 - Date.now()) / 1000));
-    html += '<span class="paused-badge">已暂停 · 剩余 ' + esc(formatRemaining(left)) + '</span>';
+    html += pausedBadge;
   }
 
   if (s.acLoadState === 'error') {

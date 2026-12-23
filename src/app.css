@@ -457,8 +457,14 @@ select.sel option { color: var(--fg); background: var(--bg-2); }
 .non-tauri .box strong { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--fg); font-size: 13px; margin-bottom: 6px; }
 
 /* Automation lives above the three views; modes wrap without hiding controls. */
-.automation-modes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; flex-basis: 100%; }
+.automation-modes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; flex-basis: 100%; min-width: 0; }
 .automation-mode { padding: 2px 8px; border: 1px solid var(--border); border-radius: var(--radius); }
+.controlbar.collapsed { padding: 5px 10px; }
+.controlbar-toggle {
+  margin-left: auto; border: 0; background: transparent; color: var(--fg-dim); padding: 2px 6px;
+  border-radius: var(--radius); display: inline-flex; align-items: center; gap: 2px; font-size: 11px; white-space: nowrap;
+}
+.controlbar-toggle:hover { background: var(--bg-hover); color: var(--fg); }
 .automation-threshold { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg-dim); }
 .automation-threshold select { max-width: 84px; padding: 2px 4px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); background: var(--bg); }
 .automation-hint { flex-basis: 100%; color: var(--warn); font-size: 11px; }

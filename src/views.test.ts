@@ -198,6 +198,33 @@ describe('top automation modes', () => {
     expect(html).toContain('data-act="toggle-sleep" disabled');
     expect(html).toContain('data-act="toggle-archive" disabled');
   });
+
+  it('collapses browser consent and pause row while keeping both switches and status alerts', () => {
+    const s = ready();
+    s.ac = {
+      ...s.ac,
+      enabled: true,
+      sleep_enabled: true,
+      allowed_browsers: ['firefox'],
+      paused_until: Math.floor(Date.now() / 1000) + 600,
+    };
+    const expanded = renderControlbar(s);
+    expect(expanded).toContain('aria-expanded="true"');
+    expect(expanded).toContain('aria-label="授权浏览器"');
+    expect(expanded).toContain('aria-label="暂停"');
+
+    const collapsed = renderControlbar({ ...s, controlbarCollapsed: true });
+    expect(collapsed).toContain('class="controlbar collapsed"');
+    expect(collapsed).toContain('aria-expanded="false"');
+    expect(collapsed).toContain('data-act="toggle-sleep" checked');
+    expect(collapsed).toContain('data-act="toggle-archive" checked');
+    expect(collapsed).toContain('已暂停 · 剩余');
+    expect(collapsed).not.toContain('aria-label="授权浏览器"');
+    expect(collapsed).not.toContain('aria-label="暂停"');
+
+    const errored = renderControlbar({ ...s, controlbarCollapsed: true, acLoadState: 'error', acError: 'boom' });
+    expect(errored).toContain('标签自动化设置读取失败：boom');
+  });
 });
 
 describe('sleep and archive presentation', () => {

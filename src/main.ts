@@ -7,7 +7,7 @@ import './app.css';
 import type {
   AppInfo, AutocloseSettingsPatch, AutostartStatus, ExtEventPayload, ExtStatusInfo, LiveStatePayload,
 } from './types';
-import { createInitialState, saveTabCloseMode, type AppState, type ClosingTabState, type TabCloseMode, type TabName } from './state';
+import { createInitialState, saveControlbarCollapsed, saveTabCloseMode, type AppState, type ClosingTabState, type TabCloseMode, type TabName } from './state';
 import { Store } from './store';
 import { api, errText, isTauri } from './tapi';
 import { parseExtEvent, subscribeAll } from './events';
@@ -1288,6 +1288,13 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       const on = !s.alwaysOnTop;
       try { await api.setAlwaysOnTop(on); store.update({ alwaysOnTop: on }); }
       catch (e) { toast('置顶切换失败：' + errText(e), true); }
+      scheduleRender();
+      return;
+    }
+    case 'toggle-controlbar': {
+      const next = !s.controlbarCollapsed;
+      saveControlbarCollapsed(next);
+      store.update({ controlbarCollapsed: next });
       scheduleRender();
       return;
     }
