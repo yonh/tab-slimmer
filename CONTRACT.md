@@ -218,7 +218,9 @@
        browser_product?: 'chrome' | 'chromium' | 'chrome_family' | 'edge' | 'firefox';
        lean_allowed: boolean;
        paused: boolean;
-       grace_remaining_secs: number;
+       grace_remaining_secs: number; // 归档连接保护期（秒）
+       sleep_allowed?: boolean; // 休眠独立授权、开关及连接就绪状态
+       sleep_grace_remaining_secs?: number; // 休眠连接保护期（秒）
        tabs: LiveTab[];
      }
      ```
@@ -226,7 +228,7 @@
 3. `autoclose-closed`: `{ link_id: number; url: string; title: string; host: string; browser: string; closed_at: number }`
 4. `library-changed`: `'snapshot' | 'events' | 'autoclose' | 'settings' | 'excluded'`
 5. `autoclose-settings-changed`: `AutocloseSettings`（供托盘切换与多视图同步）
-6. `tray-notice`: `string`（例如托盘尝试开启精简模式但未授权浏览器时，唤醒窗口并提示原因）
+6. `tray-notice`: `string`（例如托盘尝试开启自动休眠或自动归档但未授权浏览器时，唤醒窗口并提示原因）
 
 ### 5.3 实时浏览器产品标识
 
@@ -241,10 +243,11 @@
 - 关闭主窗口一律 `HideToTray`，后台继续采集与精简。
 - 托盘菜单项：
   1. `显示主窗口`
-  2. `精简模式：已开启 / 已关闭`（点击切换；若开启时 `allowed_browsers` 为空，拒绝开启、显示主窗口并发 `tray-notice` 提示先授权浏览器）
-  3. `暂停 30 分钟`（暂停中切换为 `恢复精简模式`）
-  4. `退出`（真正退出并收尾所有 `recording_sessions`）
-- 托盘 tooltip 反映当前状态（如 `精简标签 · 今日已关 N`）。
+  2. `自动休眠：已开启 / 已关闭` 与 `自动归档：已开启 / 已关闭` 分别切换；启用任一项时若 `allowed_browsers` 为空，拒绝开启、显示主窗口并发 `tray-notice` 提示先授权浏览器
+  3. `关闭全部自动化`（任一项开启时可点，保留已有时长与授权）
+  4. `暂停 30 分钟`（两项同时暂停，暂停中切换为 `恢复自动化`）
+  5. `退出`（真正退出并收尾所有 `recording_sessions`）
+- 托盘 tooltip 分别反映休眠、归档和今日已关计数（如 `精简标签 · 休眠开 / 归档关 · 今日已关 N`）。
 
 ---
 
@@ -261,6 +264,6 @@
 - **主体 3 个轻量 Tab**：
   1. **浏览存档（默认）**：搜索框 + 快捷时间（全部 / 最近 1 小时 / 今天 / 7 天 / 30 天）+ 浏览器筛选 + 仅自动关闭筛选。每行显示标题、站点、来源浏览器、最近时间，右侧单个主操作按钮按实时投影自动区分 **「定位」**（在线，调 `ext_command` `activate-tab`，绝不重开副本）或 **「重开」**（已关闭，调 `open_urls` 优先用原浏览器）。
   2. **自动关闭日志**：显示今日关闭计数与最近明细（最多 100 条），每行一键重开。
-  3. **当前标签**：按浏览器/窗口列出当前实时标签，明确显示保护徽标（活动 / 窗口最新 / 固定 / 有声 / 白名单 / 排除 / 非网页 / 无留痕 / 证据未知）或「约 X 后可精简」倒计时（受 `lean_allowed` / `paused` / `grace_remaining_secs` 影响如实标注）；提供「定位」按钮。
+  3. **当前标签**：按浏览器/窗口列出当前实时标签，明确显示保护徽标（活动 / 窗口最新 / 固定 / 有声 / 白名单 / 排除 / 非网页 / 无留痕 / 证据未知）或下一项自动动作的倒计时，分别考虑休眠与归档的连接保护期、授权和暂停；同到期归档优先，已休眠标签仍显示归档状态；提供「定位」按钮。
 - **设置弹窗**：站点白名单（换行/逗号分隔）、隐私排除站点、开机自启动开关、数据目录路径与「在 Finder 打开」按钮、WS 监听地址展示、数据库健康状态。
 - **严禁**：不造假 Mock 数据（仅依赖真实 Tauri API，非 Tauri 环境如实提示在桌面端运行）、不发任何外部 favicon 请求、对用户所有动态文本严格 HTML 转义、保留至少针对纯逻辑（链接匹配/保护文案/归一化/筛选/URL 状态）的 vitest 单测。

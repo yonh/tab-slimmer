@@ -54,34 +54,44 @@ export type CountdownState =
   | { kind: 'grace'; text: string; countdown: number | null }
   | { kind: 'countdown'; text: string; countdown: number };
 
-/**
- * 计算标签的倒计时状态：
- * - 有 protection（非 none）→ 仅展示徽标
- * - protection === 'none' 且 lean_allowed && !paused && grace_remaining_secs === 0：
- *   倒计时 = max(0, after_seconds - 自上次使用起经过秒数)；已经过 ≥ after_seconds 即等待自动归档
- * - 否则如实说明原因（未开启自动归档 / 浏览器未授权 / 已暂停 / 连接保护期）
- */
+/** Pick the next actually eligible action, accounting for each connection grace independently. */
 export function countdownState(
-  tab: { protection: TabProtection; lastUseSec: number | null },
-  conn: { lean_allowed: boolean; paused: boolean; grace_remaining_secs: number; enabled: boolean },
+  tab: { protection: TabProtection; lastUseSec: number | null; discarded?: boolean },
+  conn: {
+    lean_allowed: boolean; paused: boolean; grace_remaining_secs: number; enabled: boolean;
+    sleep_enabled?: boolean; sleep_allowed?: boolean; sleep_grace_remaining_secs?: number;
+  },
   afterSeconds: number,
   nowSec: number,
+  sleepAfterSeconds = afterSeconds,
 ): CountdownState {
   if (tab.protection !== 'none') return { kind: 'protected', text: PROTECTION_LABEL[tab.protection] ?? PROTECTION_LABEL.unknown_use };
-  if (!conn.enabled) return { kind: 'closed_mode', text: '自动归档已关闭' };
-  if (!conn.lean_allowed) return { kind: 'not_allowed', text: '当前浏览器未授权' };
-  if (conn.paused) return { kind: 'paused', text: '自动归档已暂停' };
-  const grace = Math.max(0, Math.floor(conn.grace_remaining_secs || 0));
-  if (grace > 0) return { kind: 'grace', text: `连接保护期剩余 ${grace} 秒`, countdown: grace };
+  if (!conn.enabled && !conn.sleep_enabled) return { kind: 'closed_mode', text: '自动休眠与自动归档均已关闭' };
+  const elapsed = Math.max(0, nowSec - (tab.lastUseSec ?? nowSec));
+  const actions: { label: string; after: number; allowed: boolean; grace: number }[] = [];
+  if (conn.enabled) actions.push({ label: '自动归档', after: afterSeconds, allowed: conn.lean_allowed, grace: conn.grace_remaining_secs });
+  if (conn.sleep_enabled && !tab.discarded) {
+    if (conn.sleep_allowed === undefined || conn.sleep_grace_remaining_secs === undefined)
+      return { kind: 'none', text: '自动休眠状态未同步', countdown: null };
+    actions.push({ label: '自动休眠', after: sleepAfterSeconds, allowed: conn.sleep_allowed, grace: conn.sleep_grace_remaining_secs });
+  }
+  if (!actions.length) return { kind: 'none', text: '', countdown: null };
+  const eligible = actions.filter(action => action.allowed);
+  if (!eligible.length) return { kind: 'not_allowed', text: '当前浏览器未授权或连接未就绪' };
+  // The action threshold and connection grace are distinct gates. Archive wins ties.
+  const due = (action: typeof actions[number]) => Math.max(0, action.after - elapsed, action.grace);
+  const action = eligible.reduce((first, next) => due(next) < due(first) ? next : first);
+  if (conn.paused) return { kind: 'paused', text: action.label + '已暂停' };
+  const grace = Math.max(0, Math.floor(action.grace || 0));
+  if (grace > 0) return { kind: 'grace', text: action.label + '连接保护期剩余 ' + grace + ' 秒', countdown: grace };
   if (tab.lastUseSec === null || !Number.isFinite(tab.lastUseSec)) {
     return { kind: 'protected', text: PROTECTION_LABEL.unknown_use };
   }
-  const elapsed = Math.max(0, nowSec - tab.lastUseSec);
-  const remaining = Math.max(0, Math.floor(afterSeconds - elapsed));
-  if (remaining <= 0) return { kind: 'countdown', text: '已达到闲置时限，等待自动归档', countdown: 0 };
+  const remaining = Math.max(0, Math.floor(due(action)));
+  if (remaining <= 0) return { kind: 'countdown', text: '已达到闲置时限，等待' + action.label, countdown: 0 };
   const mins = Math.floor(remaining / 60);
   const secs = remaining % 60;
-  const text = mins > 0 ? `约 ${mins} 分 ${secs.toString().padStart(2, '0')} 秒后自动归档` : `约 ${secs} 秒后自动归档`;
+  const text = (mins > 0 ? '约 ' + mins + ' 分 ' + secs.toString().padStart(2, '0') + ' 秒后' : '约 ' + secs + ' 秒后') + action.label;
   return { kind: 'countdown', text, countdown: remaining };
 }
 

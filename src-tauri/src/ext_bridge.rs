@@ -919,21 +919,15 @@ fn decorate(
         .to_string();
     let allowed = slot.identity_ok
         && slot.projector_ok
-        && settings.enabled
         && crate::autoclose::browser_type_allowed(&browser, &settings.allowed_browsers);
     let paused = settings.is_paused_at(unix_now());
-    let grace = slot
-        .ready_at
-        .map(|at| {
-            settings
-                .after_seconds
-                .saturating_sub(at.elapsed().as_secs() as i64)
-                .max(0)
-        })
-        .unwrap_or(settings.after_seconds);
-    payload["lean_allowed"] = allowed.into();
+    let connected_secs = slot.ready_at.map_or(0, |at| at.elapsed().as_secs() as i64);
+    let grace = |after: i64| after.saturating_sub(connected_secs).max(0);
+    payload["lean_allowed"] = (allowed && settings.enabled).into();
+    payload["grace_remaining_secs"] = grace(settings.after_seconds).into();
+    payload["sleep_allowed"] = (allowed && settings.sleep_enabled).into();
+    payload["sleep_grace_remaining_secs"] = grace(settings.sleep_after_seconds).into();
     payload["paused"] = paused.into();
-    payload["grace_remaining_secs"] = grace.into();
     let tabs = payload
         .get("tabs")
         .and_then(Value::as_array)
@@ -1031,6 +1025,49 @@ pub fn refresh_live_states(app: &AppHandle, bridge: &Arc<ExtBridge>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decorate_keeps_sleep_and_archive_policies_independent() {
+        let make_slot = |browser: &str, identity_ok: bool, projector_ok: bool| LiveStateSlot {
+            payload: Value::Null, // decoration consumes raw_payload, not the previous decorated value
+            raw_payload: serde_json::json!({"browser": browser, "tabs": []}),
+            identity_ok,
+            projector_ok,
+            ready_at: None,
+        };
+        let mut settings = crate::autoclose::AutocloseSettings {
+            enabled: false,
+            sleep_enabled: true,
+            after_seconds: 300,
+            sleep_after_seconds: 60,
+            allowed_browsers: vec!["firefox".into()],
+            ..Default::default()
+        };
+        let flags = |v: &Value| (v["sleep_allowed"].as_bool(), v["lean_allowed"].as_bool());
+        assert_eq!(flags(&decorate(make_slot("firefox", true, true), &settings, &[])), (Some(true), Some(false)));
+        settings.sleep_enabled = false;
+        settings.enabled = true;
+        assert_eq!(flags(&decorate(make_slot("firefox", true, true), &settings, &[])), (Some(false), Some(true)));
+        settings.sleep_enabled = true;
+        let both = decorate(make_slot("firefox", true, true), &settings, &[]);
+        assert_eq!(flags(&both), (Some(true), Some(true)));
+        assert_eq!(both["sleep_grace_remaining_secs"].as_i64(), Some(60));
+        assert_eq!(both["grace_remaining_secs"].as_i64(), Some(300));
+        let mut connected = make_slot("firefox", true, true);
+        connected.ready_at = Some(Instant::now() - Duration::from_secs(70));
+        let connected = decorate(connected, &settings, &[]);
+        assert_eq!(connected["sleep_grace_remaining_secs"].as_i64(), Some(0));
+        assert!((225..=230).contains(&connected["grace_remaining_secs"].as_i64().unwrap()));
+        for slot in [
+            make_slot("edge", true, true),
+            make_slot("firefox", false, true),
+            make_slot("firefox", true, false),
+        ] {
+            assert_eq!(flags(&decorate(slot, &settings, &[])), (Some(false), Some(false)));
+        }
+    }
+
+
     use std::sync::mpsc::channel;
 
     fn command(tab_id: i64) -> Value {

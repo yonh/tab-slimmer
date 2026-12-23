@@ -1,6 +1,6 @@
 /** views.ts — 各区域的 HTML 渲染（纯字符串拼接，所有动态文本经 escapeHtml） */
 import type { AppState } from './state';
-import type { ArchiveLink, AutocloseLogEntry, LiveTab } from './types';
+import type { ArchiveLink, AutocloseLogEntry, LiveStatePayload, LiveTab } from './types';
 import { BROWSER_LABEL, BROWSER_KINDS, LIVE_BROWSER_PRODUCTS, LIVE_BROWSER_PRODUCT_LABEL } from './types';
 import { escapeHtml, isHttpUrl } from './escape';
 import { fmtTimeShort, relativeTime } from './format';
@@ -363,7 +363,7 @@ export function renderLiveList(s: AppState): string {
 
 export function renderLiveTabRow(
   sessionId: string,
-  conn: { lean_allowed: boolean; paused: boolean; grace_remaining_secs: number },
+  conn: Pick<LiveStatePayload, 'lean_allowed' | 'paused' | 'grace_remaining_secs' | 'sleep_allowed' | 'sleep_grace_remaining_secs' | 'graceSampleAtSec'>,
   tab: LiveTab,
   s: AppState,
   nowSec: number,
@@ -373,21 +373,24 @@ export function renderLiveTabRow(
   let statusBadge = '';
   if (tab.kept) {
     statusBadge = '<span class="badge accent" title="此标签已锁定保持，不会自动关闭">' + renderIcon('lock', 11) + ' 已保持</span>';
-  } else if (tab.active || tab.discarded) {
+  } else if (tab.active) {
     statusBadge = '';
   } else if (tab.protection === 'none') {
+    const sinceSample = Math.max(0, nowSec - (conn.graceSampleAtSec ?? nowSec));
     const st = countdownState(tab, {
       lean_allowed: conn.lean_allowed,
-      paused: conn.paused || s.ac.paused_until * 1000 > Date.now() || s.ac.enabled === false,
-      grace_remaining_secs: conn.grace_remaining_secs,
+      paused: conn.paused || s.ac.paused_until > nowSec,
+      sleep_enabled: s.ac.sleep_enabled,
+      sleep_allowed: conn.sleep_allowed,
+      sleep_grace_remaining_secs: conn.sleep_grace_remaining_secs === undefined
+        ? undefined : Math.max(0, conn.sleep_grace_remaining_secs - sinceSample),
+      grace_remaining_secs: Math.max(0, conn.grace_remaining_secs - sinceSample),
       enabled: s.ac.enabled,
-    }, s.ac.after_seconds, nowSec);
-    if (st.kind === 'grace') {
-      statusBadge = '';
-    } else if (st.kind === 'countdown') {
+    }, s.ac.after_seconds, nowSec, s.ac.sleep_after_seconds);
+    if (st.kind === 'countdown' || st.kind === 'grace') {
       statusBadge = '<span class="badge countdown" title="' + esc(st.text) + '">' + renderIcon('clock', 11) + ' ' + esc(st.text) + '</span>';
-    } else {
-      statusBadge = '<span class="badge" title="说明当前为什么不会自动归档">' + esc(st.text) + '</span>';
+    } else if (st.text) {
+      statusBadge = '<span class="badge" title="自动化当前状态">' + esc(st.text) + '</span>';
     }
   } else {
     statusBadge = '<span class="badge ' + b.tone + '" title="' + esc(b.title) + '">' + esc(b.label) + '</span>';
@@ -459,7 +462,7 @@ export function renderSettingsModal(s: AppState): string {
   // 白名单
   html += '<div class="field"><label for="set-whitelist">站点白名单 <span class="hint">（不自动休眠或归档；换行或逗号分隔）</span></label>' +
     '<textarea id="set-whitelist" data-textarea="whitelist" placeholder="example.com, docs.example.com">' + esc(s.ac.whitelist.join('\n')) + '</textarea>' +
-    '<div class="row"><button type="button" class="btn-primary small" data-act="save-whitelist"' + (s.acLoadState === 'error' || s.acSaving ? ' disabled' : '') + '>' + renderIcon('check', 12) + '保存白名单</button>' +
+    '<div class="row"><button type="button" class="btn-primary small" data-act="save-whitelist"' + (s.acLoadState !== 'ready' || s.acSaving ? ' disabled' : '') + '>' + renderIcon('check', 12) + '保存白名单</button>' +
     '<span data-msg="whitelist"></span></div></div>';
 
   // 排除站点

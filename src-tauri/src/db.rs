@@ -283,6 +283,16 @@ mod tests {
         )).unwrap().unwrap();
         drop(legacy);
         let db = LibraryDb::open(&path).unwrap();
+        assert!(std::fs::read_dir(dir.path().join("backups"))
+            .unwrap()
+            .any(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                entry.path().is_file()
+                    && name.contains("-premigration-1.0.0-to-1.1.0-")
+                    && name.ends_with(".db")
+            }));
         let initial = db.autoclose_settings().unwrap();
         assert!(initial.enabled);
         assert!(!initial.sleep_enabled);

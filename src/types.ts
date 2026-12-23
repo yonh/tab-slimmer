@@ -123,6 +123,10 @@ export interface LiveStatePayload {
   lean_allowed: boolean;
   paused: boolean;
   grace_remaining_secs: number;
+  sleep_allowed?: boolean;
+  sleep_grace_remaining_secs?: number;
+  /** Desktop receipt time of this relative grace snapshot, not an extension wire field. */
+  graceSampleAtSec?: number;
   tabs: LiveTab[];
 }
 

@@ -773,8 +773,9 @@ async function loadAutostart(): Promise<void> {
 
 function mergeSnapshot(list: LiveStatePayload[]): void {
   const connections: Record<string, LiveStatePayload> = {};
+  const graceSampleAtSec = Math.floor(Date.now() / 1000);
   for (const p of list) {
-    if (p && typeof p.connection_session_id === 'string') connections[p.connection_session_id] = p;
+    if (p && typeof p.connection_session_id === 'string') connections[p.connection_session_id] = { ...p, graceSampleAtSec };
   }
   store.update({ connections });
   reconcileClosingTabs();
@@ -991,7 +992,7 @@ function onExtEvent(raw: unknown): void {
   }
   const prev = payload.connection_session_id;
   const connections = { ...store.get().connections };
-  connections[prev] = payload;
+  connections[prev] = { ...payload, graceSampleAtSec: Math.floor(Date.now() / 1000) };
   store.update({ connections });
   reconcileClosingTabs();
   scheduleRender();

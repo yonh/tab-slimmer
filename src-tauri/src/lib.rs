@@ -298,24 +298,33 @@ fn read_settings(app: &tauri::AppHandle) -> Option<autoclose::AutocloseSettings>
         .and_then(|s| s.db().and_then(|db| db.autoclose_settings().ok()))
 }
 
-fn tray_toggle(app: &tauri::AppHandle) {
+#[derive(Clone, Copy)]
+enum TrayAutomation { Sleep, Archive, Off }
+
+fn tray_toggle(app: &tauri::AppHandle, action: TrayAutomation) {
     let Some(state) = app.try_state::<db::DbHandle>() else {
         return;
     };
     let Some(db) = state.db() else {
         return;
     };
-    let result = db.with_autoclose_settings(|conn, mut cur| {
-        if !cur.enabled && cur.allowed_browsers.is_empty() {
+    let result = db.with_autoclose_settings(|conn, cur| {
+        let enabling = match action {
+            TrayAutomation::Sleep => !cur.sleep_enabled,
+            TrayAutomation::Archive => !cur.enabled,
+            TrayAutomation::Off => false,
+        };
+        if enabling && cur.allowed_browsers.is_empty() {
             return Ok(None);
         }
-        cur.enabled = !cur.enabled;
+        let patch = match action {
+            TrayAutomation::Sleep => autoclose::AutocloseSettingsPatch { sleep_enabled: Some(enabling), ..Default::default() },
+            TrayAutomation::Archive => autoclose::AutocloseSettingsPatch { enabled: Some(enabling), ..Default::default() },
+            TrayAutomation::Off => autoclose::AutocloseSettingsPatch { enabled: Some(false), sleep_enabled: Some(false), ..Default::default() },
+        };
         autoclose::patch(
             conn,
-            autoclose::AutocloseSettingsPatch {
-                enabled: Some(cur.enabled),
-                ..Default::default()
-            },
+            patch,
             unix_now(),
         )
         .map(Some)
@@ -323,7 +332,7 @@ fn tray_toggle(app: &tauri::AppHandle) {
     match result {
         Ok(Ok(None)) => {
             show_main(app);
-            let _ = app.emit("tray-notice", "请先授权至少一个浏览器，再开启精简模式。");
+            let _ = app.emit("tray-notice", "请先授权至少一个浏览器，再开启自动休眠或自动归档。");
         }
         Ok(Ok(Some(saved))) => {
             if let Some(bridge) = app.try_state::<Arc<ext_bridge::ExtBridge>>() {
@@ -364,7 +373,7 @@ fn tray_pause(app: &tauri::AppHandle) {
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<TrayIcon> {
-    let menu = build_tray_menu(app)?;
+    let menu = build_tray_menu(app.handle())?;
     TrayIconBuilder::new()
         .icon(
             app.default_window_icon()
@@ -372,12 +381,14 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<TrayIcon> {
                 .expect("default window icon")
                 .into(),
         )
-        .tooltip("精简标签 · TabSlimmer")
+        .tooltip(tray_tooltip(app.handle()))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
-            "toggle" => tray_toggle(app),
+            "toggle-sleep" => tray_toggle(app, TrayAutomation::Sleep),
+            "toggle-archive" => tray_toggle(app, TrayAutomation::Archive),
+            "automation-off" => tray_toggle(app, TrayAutomation::Off),
             "pause" => tray_pause(app),
             "quit" => {
                 if let Some(state) = app.try_state::<db::DbHandle>() {
@@ -402,23 +413,22 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<TrayIcon> {
         .build(app)
 }
 
-fn build_tray_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
-    let settings = read_settings(app.handle()).unwrap_or_default();
-    let toggle = if settings.enabled {
-        "精简模式：已开启"
-    } else {
-        "精简模式：已关闭"
-    };
+fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let settings = read_settings(app).unwrap_or_default();
+    let sleep = if settings.sleep_enabled { "自动休眠：已开启" } else { "自动休眠：已关闭" };
+    let archive = if settings.enabled { "自动归档：已开启" } else { "自动归档：已关闭" };
     let pause = if settings.is_paused_at(unix_now()) {
-        "恢复精简模式"
+        "恢复自动化"
     } else {
         "暂停 30 分钟"
     };
     let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", toggle, true, None::<&str>)?;
+    let sleep = MenuItem::with_id(app, "toggle-sleep", sleep, true, None::<&str>)?;
+    let archive = MenuItem::with_id(app, "toggle-archive", archive, true, None::<&str>)?;
+    let off = MenuItem::with_id(app, "automation-off", "关闭全部自动化", settings.sleep_enabled || settings.enabled, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", pause, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    Menu::with_items(app, &[&show, &toggle, &pause, &quit])
+    Menu::with_items(app, &[&show, &sleep, &archive, &off, &pause, &quit])
 }
 
 pub(crate) fn refresh_tray(app: &tauri::AppHandle) {
@@ -431,9 +441,13 @@ pub(crate) fn refresh_tray(app: &tauri::AppHandle) {
     let Some(icon) = icon.as_ref() else {
         return;
     };
-    if let Ok(menu) = build_tray_menu_from_handle(app) {
+    if let Ok(menu) = build_tray_menu(app) {
         let _ = icon.set_menu(Some(menu));
     }
+    let _ = icon.set_tooltip(Some(tray_tooltip(app)));
+}
+
+fn tray_tooltip(app: &tauri::AppHandle) -> String {
     let settings = read_settings(app).unwrap_or_default();
     let count = app
         .try_state::<db::DbHandle>()
@@ -445,30 +459,9 @@ pub(crate) fn refresh_tray(app: &tauri::AppHandle) {
         })
         .map(|s| s.today_count)
         .unwrap_or(0);
-    let state_text = if settings.enabled {
-        "精简模式已开启"
-    } else {
-        "精简模式已关闭"
-    };
-    let _ = icon.set_tooltip(Some(&format!("精简标签 · {state_text} · 今日已关 {count}")));
-}
-fn build_tray_menu_from_handle(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let settings = read_settings(app).unwrap_or_default();
-    let toggle = if settings.enabled {
-        "精简模式：已开启"
-    } else {
-        "精简模式：已关闭"
-    };
-    let pause = if settings.is_paused_at(unix_now()) {
-        "恢复精简模式"
-    } else {
-        "暂停 30 分钟"
-    };
-    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", toggle, true, None::<&str>)?;
-    let pause = MenuItem::with_id(app, "pause", pause, true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    Menu::with_items(app, &[&show, &toggle, &pause, &quit])
+    let sleep = if settings.sleep_enabled { "开" } else { "关" };
+    let archive = if settings.enabled { "开" } else { "关" };
+    format!("精简标签 · 休眠{sleep} / 归档{archive} · 今日已关 {count}")
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
