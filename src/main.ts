@@ -729,7 +729,7 @@ async function loadAutoclose(): Promise<void> {
 
 async function saveAutoclose(patch: AutocloseSettingsPatch): Promise<boolean> {
   const s = store.get();
-  if (!s.tauri || s.acLoadState === 'error') return false;
+  if (!s.tauri || s.acLoadState !== 'ready' || s.acSaving) return false;
   const seq = ++acSeq;
   store.update({ acSaving: true });
   scheduleRender();
@@ -744,7 +744,7 @@ async function saveAutoclose(patch: AutocloseSettingsPatch): Promise<boolean> {
   } catch (e) {
     if (seq === acSeq) store.update({ acSaving: false });
     scheduleRender();
-    toast('保存自动归档设置失败：' + errText(e), true);
+    toast('保存标签自动化设置失败：' + errText(e), true);
     return false;
   }
 }
@@ -773,8 +773,9 @@ async function loadAutostart(): Promise<void> {
 
 function mergeSnapshot(list: LiveStatePayload[]): void {
   const connections: Record<string, LiveStatePayload> = {};
+  const graceSampleAtSec = Math.floor(Date.now() / 1000);
   for (const p of list) {
-    if (p && typeof p.connection_session_id === 'string') connections[p.connection_session_id] = p;
+    if (p && typeof p.connection_session_id === 'string') connections[p.connection_session_id] = { ...p, graceSampleAtSec };
   }
   store.update({ connections });
   reconcileClosingTabs();
@@ -991,7 +992,7 @@ function onExtEvent(raw: unknown): void {
   }
   const prev = payload.connection_session_id;
   const connections = { ...store.get().connections };
-  connections[prev] = payload;
+  connections[prev] = { ...payload, graceSampleAtSec: Math.floor(Date.now() / 1000) };
   store.update({ connections });
   reconcileClosingTabs();
   scheduleRender();
@@ -1290,18 +1291,9 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
       scheduleRender();
       return;
     }
-    case 'toggle-enabled':
-      void toggleEnabled();
+    case 'automation-off':
+      if (s.ac.enabled || s.ac.sleep_enabled) await saveAutoclose({ enabled: false, sleep_enabled: false });
       return;
-    case 'preset': {
-      const secs = Number(el.dataset.secs);
-      if (Number.isFinite(secs)) void saveAutoclose({ after_seconds: secs });
-      return;
-    }
-    case 'toggle-browser': {
-      // checkbox 由 change 事件处理，这里仅作无障碍点击占位
-      return;
-    }
     case 'pause': {
       const min = Number(el.dataset.min) || 30;
       const until = Math.floor(Date.now() / 1000) + min * 60;
@@ -1459,20 +1451,22 @@ async function handleAction(act: string, el: HTMLElement): Promise<void> {
   }
 }
 
-async function toggleEnabled(): Promise<void> {
-  const s = store.get();
-  if (!s.tauri || s.acLoadState === 'error' || s.acSaving) return;
-  const want = !s.ac.enabled;
-  if (want && s.ac.allowed_browsers.length === 0) {
-    toast('请先勾选至少一个授权浏览器（Chrome / Chromium / Edge / Firefox）', true);
-    return;
-  }
-  await saveAutoclose({ enabled: want });
-}
-
 app.addEventListener('change', (e) => {
   const el = e.target as HTMLInputElement | HTMLSelectElement;
-  if (el.dataset.act === 'toggle-browser') {
+  if (el.dataset.act === 'toggle-archive' || el.dataset.act === 'toggle-sleep') {
+    const checked = (el as HTMLInputElement).checked;
+    const s = store.get();
+    if (!checked || s.ac.allowed_browsers.length > 0) {
+      void saveAutoclose(el.dataset.act === 'toggle-sleep' ? { sleep_enabled: checked } : { enabled: checked });
+    } else {
+      (el as HTMLInputElement).checked = false;
+    }
+  } else if (el.dataset.act === 'idle-threshold') {
+    const value = Number(el.value);
+    if (Number.isFinite(value)) {
+      void saveAutoclose(el.dataset.mode === 'sleep' ? { sleep_after_seconds: value } : { after_seconds: value });
+    }
+  } else if (el.dataset.act === 'toggle-browser') {
     const input = el as HTMLInputElement;
     const b = input.dataset.browser!;
     const cur = new Set(store.get().ac.allowed_browsers);

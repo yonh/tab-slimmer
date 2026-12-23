@@ -1,6 +1,6 @@
 /** views.ts — 各区域的 HTML 渲染（纯字符串拼接，所有动态文本经 escapeHtml） */
 import type { AppState } from './state';
-import type { ArchiveLink, AutocloseLogEntry, LiveTab } from './types';
+import type { ArchiveLink, AutocloseLogEntry, LiveStatePayload, LiveTab } from './types';
 import { BROWSER_LABEL, BROWSER_KINDS, LIVE_BROWSER_PRODUCTS, LIVE_BROWSER_PRODUCT_LABEL } from './types';
 import { escapeHtml, isHttpUrl } from './escape';
 import { fmtTimeShort, relativeTime } from './format';
@@ -59,38 +59,35 @@ export function renderTopbar(s: AppState): string {
 }
 
 // ---------------- 控制条 ----------------
-export interface ControlbarActions { onToggleEnabled: () => void }
-
-export function isEnabledSwitchDisabled(s: AppState): boolean {
-  return !s.tauri || s.acLoadState === 'error' || s.acSaving || (!s.ac.enabled && s.ac.allowed_browsers.length === 0);
-}
-
-export function enabledSwitchTitle(s: AppState): string {
-  if (!s.tauri) return '请在桌面端中运行';
-  if (s.acLoadState === 'error') return '设置读取失败，请先重试';
-  if (!s.ac.enabled && s.ac.allowed_browsers.length === 0) return '请先勾选至少一个授权浏览器，才能开启自动归档';
-  return s.ac.enabled ? '点击关闭自动归档' : '点击开启自动归档';
-}
-
 export function renderControlbar(s: AppState): string {
   const disabled = !s.tauri;
-  const acDisabled = disabled || s.acLoadState === 'error' || s.acSaving;
+  const acDisabled = disabled || s.acLoadState !== 'ready' || s.acSaving;
   const paused = s.ac.paused_until * 1000 > Date.now();
-  const swDisabled = isEnabledSwitchDisabled(s);
+  const allOff = !s.ac.enabled && !s.ac.sleep_enabled;
+  const unauthorized = s.ac.allowed_browsers.length === 0;
+  const mode = (label: string, action: 'archive' | 'sleep', checked: boolean, current: number) => {
+    const help = unauthorized && !checked ? '请先授权至少一个浏览器'
+      : action === 'sleep' ? '卸载后台页面以释放内存，保留标签；点击标签可恢复'
+      : '网页已存档后关闭标签，可从浏览存档重新打开';
+    const switchDisabled = acDisabled || (!checked && unauthorized);
+    return '<div class="controlgroup automation-mode" role="group" aria-label="' + label + '">' +
+      '<label class="switch' + (switchDisabled ? ' disabled' : '') + '" title="' + esc(help) + '">' +
+      '<input type="checkbox" role="switch" data-act="toggle-' + action + '"' + (checked ? ' checked' : '') +
+      (switchDisabled ? ' disabled' : '') + ' /><span class="track"></span><span>' + label + '</span></label>' +
+      '<label class="automation-threshold"><span class="label">闲置</span><select data-act="idle-threshold" data-mode="' + action +
+      '" aria-label="' + label + '闲置时长"' + (acDisabled ? ' disabled' : '') + '>' +
+      [...new Set([...AUTOCLOSE_PRESETS, 1800, 3600, current])].sort((a, b) => a - b).map((secs) =>
+        '<option value="' + secs + '"' + (current === secs ? ' selected' : '') + '>' + esc(formatDuration(secs).replace(' ', '')) + '</option>'
+      ).join('') + '</select></label></div>';
+  };
 
-  let html = '<section class="controlbar' + (disabled ? ' disabled' : '') + '" aria-label="自动归档控制条">';
-  html += '<label class="switch' + (swDisabled ? ' disabled' : '') + '" title="' + esc(enabledSwitchTitle(s)) + '">' +
-    '<input type="checkbox" role="switch" data-act="toggle-enabled"' + (s.ac.enabled ? ' checked' : '') + (swDisabled ? ' disabled' : '') + ' />' +
-    '<span class="track"></span><span>自动归档</span></label>';
-
-  // 闲置预设
-  html += '<div class="controlgroup" role="group" aria-label="闲置阈值"><span class="label">闲置</span><div class="seg">';
-  for (const secs of AUTOCLOSE_PRESETS) {
-    const active = s.ac.after_seconds === secs;
-    html += '<button type="button" class="' + (active ? 'active' : '') + '" data-act="preset" data-secs="' + secs + '"' + (acDisabled ? ' disabled' : '') + '>' + esc(formatDuration(secs)).replace(' ', '') + '</button>';
-  }
-  html += '</div>';
-  html += '</div>';
+  let html = '<section class="controlbar' + (disabled ? ' disabled' : '') + '" aria-label="标签自动化控制条">';
+  html += '<div class="automation-modes">' +
+    '<button type="button" class="btn small automation-off' + (allOff && !acDisabled ? ' active' : '') +
+    '" data-act="automation-off" aria-label="关闭全部自动化" title="同时关闭自动休眠和自动归档，不关闭任何标签" aria-pressed="' +
+    (allOff && !acDisabled) + '"' + (acDisabled ? ' disabled' : '') + '>关闭自动化</button>' +
+    mode('自动休眠', 'sleep', s.ac.sleep_enabled, s.ac.sleep_after_seconds) +
+    mode('自动归档', 'archive', s.ac.enabled, s.ac.after_seconds) + '</div>';
 
   // 浏览器授权
   html += '<div class="controlgroup" role="group" aria-label="授权浏览器"><span class="label">授权</span>';
@@ -107,13 +104,17 @@ export function renderControlbar(s: AppState): string {
     '<button type="button" class="pause-btn" data-act="resume"' + (acDisabled || !paused ? ' disabled' : '') + '>恢复</button>' +
     '</div>';
 
+  if (s.ac.enabled && s.ac.sleep_enabled && s.ac.sleep_after_seconds >= s.ac.after_seconds) {
+    html += '<span class="automation-hint">归档先到期时会直接归档；缩短休眠时间可先休眠。</span>';
+  }
+
   if (paused) {
     const left = Math.max(0, Math.ceil((s.ac.paused_until * 1000 - Date.now()) / 1000));
     html += '<span class="paused-badge">已暂停 · 剩余 ' + esc(formatRemaining(left)) + '</span>';
   }
 
   if (s.acLoadState === 'error') {
-    html += '<span class="error-inline">' + renderIcon('error', 12) + '自动归档设置读取失败：' + esc(s.acError) + '</span>' +
+    html += '<span class="error-inline">' + renderIcon('error', 12) + '标签自动化设置读取失败：' + esc(s.acError) + '</span>' +
       '<button type="button" class="btn small" data-act="retry-autoclose"' + (disabled ? ' disabled' : '') + '>' + renderIcon('refresh', 12) + '重试</button>';
   }
   html += '</section>';
@@ -362,7 +363,7 @@ export function renderLiveList(s: AppState): string {
 
 export function renderLiveTabRow(
   sessionId: string,
-  conn: { lean_allowed: boolean; paused: boolean; grace_remaining_secs: number },
+  conn: Pick<LiveStatePayload, 'lean_allowed' | 'paused' | 'grace_remaining_secs' | 'sleep_allowed' | 'sleep_grace_remaining_secs' | 'graceSampleAtSec'>,
   tab: LiveTab,
   s: AppState,
   nowSec: number,
@@ -372,21 +373,24 @@ export function renderLiveTabRow(
   let statusBadge = '';
   if (tab.kept) {
     statusBadge = '<span class="badge accent" title="此标签已锁定保持，不会自动关闭">' + renderIcon('lock', 11) + ' 已保持</span>';
-  } else if (tab.active || tab.discarded) {
+  } else if (tab.active) {
     statusBadge = '';
   } else if (tab.protection === 'none') {
+    const sinceSample = Math.max(0, nowSec - (conn.graceSampleAtSec ?? nowSec));
     const st = countdownState(tab, {
       lean_allowed: conn.lean_allowed,
-      paused: conn.paused || s.ac.paused_until * 1000 > Date.now() || s.ac.enabled === false,
-      grace_remaining_secs: conn.grace_remaining_secs,
+      paused: conn.paused || s.ac.paused_until > nowSec,
+      sleep_enabled: s.ac.sleep_enabled,
+      sleep_allowed: conn.sleep_allowed,
+      sleep_grace_remaining_secs: conn.sleep_grace_remaining_secs === undefined
+        ? undefined : Math.max(0, conn.sleep_grace_remaining_secs - sinceSample),
+      grace_remaining_secs: Math.max(0, conn.grace_remaining_secs - sinceSample),
       enabled: s.ac.enabled,
-    }, s.ac.after_seconds, nowSec);
-    if (st.kind === 'grace') {
-      statusBadge = '';
-    } else if (st.kind === 'countdown') {
+    }, s.ac.after_seconds, nowSec, s.ac.sleep_after_seconds);
+    if (st.kind === 'countdown' || st.kind === 'grace') {
       statusBadge = '<span class="badge countdown" title="' + esc(st.text) + '">' + renderIcon('clock', 11) + ' ' + esc(st.text) + '</span>';
-    } else {
-      statusBadge = '<span class="badge" title="说明当前为什么不会自动归档">' + esc(st.text) + '</span>';
+    } else if (st.text) {
+      statusBadge = '<span class="badge" title="自动化当前状态">' + esc(st.text) + '</span>';
     }
   } else {
     statusBadge = '<span class="badge ' + b.tone + '" title="' + esc(b.title) + '">' + esc(b.label) + '</span>';
@@ -456,9 +460,9 @@ export function renderSettingsModal(s: AppState): string {
   html += '<div class="modal-body">';
 
   // 白名单
-  html += '<div class="field"><label for="set-whitelist">站点白名单 <span class="hint">（永不自动关闭；换行或逗号分隔）</span></label>' +
+  html += '<div class="field"><label for="set-whitelist">站点白名单 <span class="hint">（不自动休眠或归档；换行或逗号分隔）</span></label>' +
     '<textarea id="set-whitelist" data-textarea="whitelist" placeholder="example.com, docs.example.com">' + esc(s.ac.whitelist.join('\n')) + '</textarea>' +
-    '<div class="row"><button type="button" class="btn-primary small" data-act="save-whitelist"' + (s.acLoadState === 'error' || s.acSaving ? ' disabled' : '') + '>' + renderIcon('check', 12) + '保存白名单</button>' +
+    '<div class="row"><button type="button" class="btn-primary small" data-act="save-whitelist"' + (s.acLoadState !== 'ready' || s.acSaving ? ' disabled' : '') + '>' + renderIcon('check', 12) + '保存白名单</button>' +
     '<span data-msg="whitelist"></span></div></div>';
 
   // 排除站点

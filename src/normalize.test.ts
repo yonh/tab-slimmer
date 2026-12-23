@@ -50,7 +50,7 @@ describe('after_seconds', () => {
 describe('normalizeAutoclose', () => {
   it('fills defaults and normalizes fields', () => {
     expect(normalizeAutoclose({ after_seconds: 30, whitelist: [' A.com '], allowed_browsers: ['edge', 'nope'] })).toEqual({
-      enabled: false, after_seconds: 60, paused_until: 0, whitelist: ['a.com'], allowed_browsers: ['edge'],
+      enabled: false, after_seconds: 60, sleep_enabled: false, sleep_after_seconds: 60, paused_until: 0, whitelist: ['a.com'], allowed_browsers: ['edge'],
     });
   });
   it('patch only includes provided keys', () => {

@@ -359,8 +359,11 @@ pub fn ext_command(
 }
 
 fn validate_manual_command(command: &Value) -> Result<(), &'static str> {
-    if command.get("type").and_then(Value::as_str) == Some("autoclose-close-tab") {
-        return Err("autoclose-close-tab 只能由后端精简扫描发出");
+    if matches!(
+        command.get("type").and_then(Value::as_str),
+        Some("autoclose-close-tab" | "autosleep-discard-tab")
+    ) {
+        return Err("自动化命令只能由后端扫描发出");
     }
     if !command.is_object() {
         return Err("command 必须是对象");
@@ -416,13 +419,45 @@ impl ConnIngest {
     fn identity_ok(&self) -> bool {
         self.lean_browser.is_some() && !self.lean_identity_mismatch
     }
-    fn lean_mode_allowed(&self, settings: &crate::autoclose::AutocloseSettings) -> bool {
+    fn automation_browser_allowed(&self, settings: &crate::autoclose::AutocloseSettings) -> bool {
         self.projector_reload_ok
-            && settings.enabled
             && self.lean_browser.as_deref().is_some_and(|b| {
                 crate::autoclose::browser_type_allowed(b, &settings.allowed_browsers)
             })
             && !self.lean_identity_mismatch
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum IdleAction {
+    Archive,
+    Sleep,
+}
+
+fn ready_thresholds(
+    settings: &crate::autoclose::AutocloseSettings,
+    connected_secs: i64,
+) -> (Option<i64>, Option<i64>) {
+    (
+        (settings.enabled && connected_secs >= settings.after_seconds)
+            .then_some(settings.after_seconds),
+        (settings.sleep_enabled && connected_secs >= settings.sleep_after_seconds)
+            .then_some(settings.sleep_after_seconds),
+    )
+}
+
+fn idle_action(
+    archive: Option<i64>,
+    sleep: Option<i64>,
+    idle_secs: i64,
+    discarded: bool,
+) -> Option<IdleAction> {
+    if archive.is_some_and(|t| idle_secs >= t) {
+        Some(IdleAction::Archive)
+    } else if !discarded && sleep.is_some_and(|t| idle_secs >= t) {
+        Some(IdleAction::Sleep)
+    } else {
+        None
     }
 }
 
@@ -455,7 +490,7 @@ fn handle_conn(stream: TcpStream, app: AppHandle, bridge: Arc<ExtBridge>) {
         let _ = app.emit("ext-status", "live");
     }
     let mut reason = EndReason::Interrupted;
-    let mut cooldown: HashMap<i64, Instant> = HashMap::new();
+    let mut cooldown: HashMap<(i64, IdleAction), Instant> = HashMap::new();
     let mut attribution = AutocloseAttribution::default();
     let mut next_tick = Instant::now() + Duration::from_secs(30);
     let scan = Duration::from_secs(autoclose_scan_secs());
@@ -497,14 +532,20 @@ fn handle_conn(stream: TcpStream, app: AppHandle, bridge: Arc<ExtBridge>) {
             if ingest.ready_sent && ingest.projector_reload_ok {
                 if let Some(settings) = read_settings(&app) {
                     let wall = unix_now();
-                    let grace = ingest.ready_at.is_some_and(|at| {
-                        at.elapsed() < Duration::from_secs(settings.after_seconds as u64)
-                    });
-                    if ingest.lean_mode_allowed(&settings) && !settings.is_paused_at(wall) && !grace
+                    let connected_secs = ingest
+                        .ready_at
+                        .map_or(0, |at| at.elapsed().as_secs() as i64);
+                    let (archive_after, sleep_after) = ready_thresholds(&settings, connected_secs);
+                    if let Some(threshold) = archive_after
+                        .into_iter()
+                        .chain(sleep_after)
+                        .min()
+                        .filter(|_| {
+                            ingest.automation_browser_allowed(&settings)
+                                && !settings.is_paused_at(wall)
+                        })
                     {
-                        let candidates = ingest
-                            .projector
-                            .autoclose_candidates(wall, settings.after_seconds);
+                        let candidates = ingest.projector.autoclose_candidates(wall, threshold);
                         let ids = candidates
                             .iter()
                             .filter_map(|id| {
@@ -519,14 +560,25 @@ fn handle_conn(stream: TcpStream, app: AppHandle, bridge: Arc<ExtBridge>) {
                             if sent >= 32 {
                                 break;
                             }
-                            if cooldown.get(&tab_id).is_some_and(|at| {
+                            let Some(facts) = ingest.projector.close_details(tab_id) else {
+                                continue;
+                            };
+                            let Some(used) = facts.last_use else {
+                                continue;
+                            };
+                            let Some(action) = idle_action(
+                                archive_after,
+                                sleep_after,
+                                wall.saturating_sub(used),
+                                facts.discarded,
+                            ) else {
+                                continue;
+                            };
+                            if cooldown.get(&(tab_id, action)).is_some_and(|at| {
                                 now.saturating_duration_since(*at) < Duration::from_secs(300)
                             }) {
                                 continue;
                             }
-                            let Some(facts) = ingest.projector.close_details(tab_id) else {
-                                continue;
-                            };
                             let Some(link_id) = facts.link_id else {
                                 continue;
                             };
@@ -539,7 +591,13 @@ fn handle_conn(stream: TcpStream, app: AppHandle, bridge: Arc<ExtBridge>) {
                                 continue;
                             }
                             let msg_id = bridge.allocate_msg_id();
-                            let frame=serde_json::json!({"type":"command","id":msg_id,"command":{"type":"autoclose-close-tab","tabId":tab_id,"expectUrl":facts.url,"freshGraceSeconds":15}}).to_string();
+                            let (name, grace) = match action {
+                                IdleAction::Archive => ("autoclose-close-tab", 15),
+                                IdleAction::Sleep => {
+                                    ("autosleep-discard-tab", settings.sleep_after_seconds)
+                                }
+                            };
+                            let frame = serde_json::json!({"type":"command","id":msg_id,"command":{"type":name,"tabId":tab_id,"expectUrl":facts.url,"freshGraceSeconds":grace}}).to_string();
                             let queued = with_db(&app, |db| {
                                 db.with_autoclose_settings(|conn, cur| {
                                     cur == settings
@@ -554,16 +612,18 @@ fn handle_conn(stream: TcpStream, app: AppHandle, bridge: Arc<ExtBridge>) {
                             if !queued {
                                 break;
                             }
-                            cooldown.insert(tab_id, now);
-                            attribution.begin_attempt(AutocloseAttempt {
-                                msg_id,
-                                tab_id,
-                                link_id,
-                                url: facts.url,
-                                title: facts.title,
-                                host: facts.host,
-                                sent_at: now,
-                            });
+                            cooldown.insert((tab_id, action), now);
+                            if action == IdleAction::Archive {
+                                attribution.begin_attempt(AutocloseAttempt {
+                                    msg_id,
+                                    tab_id,
+                                    link_id,
+                                    url: facts.url,
+                                    title: facts.title,
+                                    host: facts.host,
+                                    sent_at: now,
+                                });
+                            }
                             sent += 1;
                         }
                         if cooldown.len() > 512 {
@@ -859,21 +919,15 @@ fn decorate(
         .to_string();
     let allowed = slot.identity_ok
         && slot.projector_ok
-        && settings.enabled
         && crate::autoclose::browser_type_allowed(&browser, &settings.allowed_browsers);
     let paused = settings.is_paused_at(unix_now());
-    let grace = slot
-        .ready_at
-        .map(|at| {
-            settings
-                .after_seconds
-                .saturating_sub(at.elapsed().as_secs() as i64)
-                .max(0)
-        })
-        .unwrap_or(settings.after_seconds);
-    payload["lean_allowed"] = allowed.into();
+    let connected_secs = slot.ready_at.map_or(0, |at| at.elapsed().as_secs() as i64);
+    let grace = |after: i64| after.saturating_sub(connected_secs).max(0);
+    payload["lean_allowed"] = (allowed && settings.enabled).into();
+    payload["grace_remaining_secs"] = grace(settings.after_seconds).into();
+    payload["sleep_allowed"] = (allowed && settings.sleep_enabled).into();
+    payload["sleep_grace_remaining_secs"] = grace(settings.sleep_after_seconds).into();
     payload["paused"] = paused.into();
-    payload["grace_remaining_secs"] = grace.into();
     let tabs = payload
         .get("tabs")
         .and_then(Value::as_array)
@@ -971,6 +1025,49 @@ pub fn refresh_live_states(app: &AppHandle, bridge: &Arc<ExtBridge>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decorate_keeps_sleep_and_archive_policies_independent() {
+        let make_slot = |browser: &str, identity_ok: bool, projector_ok: bool| LiveStateSlot {
+            payload: Value::Null, // decoration consumes raw_payload, not the previous decorated value
+            raw_payload: serde_json::json!({"browser": browser, "tabs": []}),
+            identity_ok,
+            projector_ok,
+            ready_at: None,
+        };
+        let mut settings = crate::autoclose::AutocloseSettings {
+            enabled: false,
+            sleep_enabled: true,
+            after_seconds: 300,
+            sleep_after_seconds: 60,
+            allowed_browsers: vec!["firefox".into()],
+            ..Default::default()
+        };
+        let flags = |v: &Value| (v["sleep_allowed"].as_bool(), v["lean_allowed"].as_bool());
+        assert_eq!(flags(&decorate(make_slot("firefox", true, true), &settings, &[])), (Some(true), Some(false)));
+        settings.sleep_enabled = false;
+        settings.enabled = true;
+        assert_eq!(flags(&decorate(make_slot("firefox", true, true), &settings, &[])), (Some(false), Some(true)));
+        settings.sleep_enabled = true;
+        let both = decorate(make_slot("firefox", true, true), &settings, &[]);
+        assert_eq!(flags(&both), (Some(true), Some(true)));
+        assert_eq!(both["sleep_grace_remaining_secs"].as_i64(), Some(60));
+        assert_eq!(both["grace_remaining_secs"].as_i64(), Some(300));
+        let mut connected = make_slot("firefox", true, true);
+        connected.ready_at = Some(Instant::now() - Duration::from_secs(70));
+        let connected = decorate(connected, &settings, &[]);
+        assert_eq!(connected["sleep_grace_remaining_secs"].as_i64(), Some(0));
+        assert!((225..=230).contains(&connected["grace_remaining_secs"].as_i64().unwrap()));
+        for slot in [
+            make_slot("edge", true, true),
+            make_slot("firefox", false, true),
+            make_slot("firefox", true, false),
+        ] {
+            assert_eq!(flags(&decorate(slot, &settings, &[])), (Some(false), Some(false)));
+        }
+    }
+
+
     use std::sync::mpsc::channel;
 
     fn command(tab_id: i64) -> Value {
@@ -1049,6 +1146,27 @@ mod tests {
         assert_eq!(payload["browser"], "chrome");
         assert_eq!(payload["closed_at"], 123);
     }
+    #[test]
+    fn idle_modes_support_off_sleep_then_archive_and_due_archive_priority() {
+        let settings = crate::autoclose::AutocloseSettings {
+            enabled: true,
+            sleep_enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(ready_thresholds(&settings, 59), (None, None));
+        assert_eq!(ready_thresholds(&settings, 299), (None, Some(60)));
+        let (a, s) = ready_thresholds(&settings, 300);
+        assert_eq!((a, s), (Some(300), Some(60)));
+        assert_eq!(idle_action(None, None, 500, false), None);
+        assert_eq!(idle_action(a, s, 59, false), None);
+        assert_eq!(idle_action(a, s, 60, false), Some(IdleAction::Sleep));
+        assert_eq!(idle_action(a, s, 299, true), None);
+        assert_eq!(idle_action(a, s, 300, false), Some(IdleAction::Archive));
+        assert_eq!(idle_action(a, s, 300, true), Some(IdleAction::Archive));
+        assert_eq!(idle_action(None, s, 300, false), Some(IdleAction::Sleep));
+        assert_eq!(idle_action(a, None, 299, false), None);
+    }
+
     #[test]
     fn manual_autoclose_protocol_command_is_rejected() {
         assert!(validate_manual_command(&serde_json::json!({
@@ -1168,15 +1286,15 @@ mod tests {
             allowed_browsers: vec!["chrome".into(), "edge".into()],
             ..Default::default()
         };
-        assert!(!ingest.lean_mode_allowed(&settings));
+        assert!(!ingest.automation_browser_allowed(&settings));
         ingest.note_successful_snapshot_browser("chrome");
         assert_eq!(ingest.lean_browser.as_deref(), Some("chrome"));
-        assert!(ingest.lean_mode_allowed(&settings));
+        assert!(ingest.automation_browser_allowed(&settings));
         ingest.note_successful_snapshot_browser("edge");
         assert_eq!(ingest.lean_browser.as_deref(), Some("chrome"));
         ingest.note_claimed_source_browser("edge");
         ingest.note_claimed_source_browser("chrome");
-        assert!(!ingest.lean_mode_allowed(&settings));
+        assert!(!ingest.automation_browser_allowed(&settings));
     }
 
     #[test]

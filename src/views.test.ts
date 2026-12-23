@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialState } from './state';
-import { renderArchiveList, renderCloseModeBlock, renderLiveTabRow, renderLogList, renderTabsBar } from './views';
+import { renderArchiveList, renderControlbar, renderCloseModeBlock, renderLiveTabRow, renderLogList, renderSettingsModal, renderTabsBar } from './views';
 import type { LiveTab } from './types';
 
 function makeTab(overrides: Partial<LiveTab> = {}): LiveTab {
@@ -100,7 +100,7 @@ describe('renderLiveTabRow metadata order and badges', () => {
     expect(html).not.toContain('title="悬停查看完整 URL');
   });
 
-  it('hides status badge for discarded tabs when not kept', () => {
+  it('shows the archive countdown alongside the discarded badge', () => {
     const state = createInitialState(true);
     state.ac.enabled = true;
     const html = renderLiveTabRow(
@@ -111,11 +111,11 @@ describe('renderLiveTabRow metadata order and badges', () => {
       1_700_000_000,
     );
     expect(html).toContain('已休眠');
-    expect(html).not.toContain('badge countdown');
-    expect(html).not.toContain('自动归档');
+    expect(html).toContain('badge countdown');
+    expect(html).toContain('自动归档');
   });
 
-  it('hides connection grace remaining time badge from tab rows', () => {
+  it('shows the relevant connection grace on tab rows', () => {
     const state = createInitialState(true);
     state.ac.enabled = true;
     const html = renderLiveTabRow(
@@ -125,7 +125,7 @@ describe('renderLiveTabRow metadata order and badges', () => {
       state,
       1_700_000_000,
     );
-    expect(html).not.toContain('连接保护期剩余');
+    expect(html).toContain('自动归档连接保护期剩余 240 秒');
   });
 });
 
@@ -175,5 +175,69 @@ describe('pagination totals and tab badges', () => {
     const logHtml = renderLogList(state);
     expect(logHtml).toContain('已显示 1 / 共 337 条');
     expect(logHtml).toContain('data-act="load-more-log"');
+  });
+});
+
+describe('top automation modes', () => {
+  const ready = () => ({ ...createInitialState(true), acLoadState: 'ready' as const });
+  it('offers independent accessible switches and one off control', () => {
+    const s = ready();
+    s.ac = { ...s.ac, enabled: true, sleep_enabled: true, after_seconds: 300, sleep_after_seconds: 60, allowed_browsers: ['firefox'] };
+    const html = renderControlbar(s);
+    expect(html).toContain('aria-label="关闭全部自动化"');
+    expect(html).toContain('data-act="toggle-sleep" checked');
+    expect(html).toContain('data-act="toggle-archive" checked');
+    expect(html).toContain('aria-label="自动休眠闲置时长"');
+    expect(html).toContain('aria-label="自动归档闲置时长"');
+    expect(html).not.toContain('归档先到期时');
+    expect(renderControlbar({ ...s, ac: { ...s.ac, sleep_after_seconds: 300 } })).toContain('归档先到期时');
+  });
+
+  it('does not offer enabling either mode without browser consent', () => {
+    const html = renderControlbar(ready());
+    expect(html).toContain('data-act="toggle-sleep" disabled');
+    expect(html).toContain('data-act="toggle-archive" disabled');
+  });
+});
+
+describe('sleep and archive presentation', () => {
+  function row(enabled: boolean, sleep: boolean, after = 300, sleepAfter = 60, discarded = false) {
+    const s = createInitialState(true);
+    s.ac = { ...s.ac, enabled, sleep_enabled: sleep, after_seconds: after, sleep_after_seconds: sleepAfter };
+    return renderLiveTabRow('s1', { ...conn, sleep_allowed: true, sleep_grace_remaining_secs: 0 },
+      makeTab({ lastUseSec: 950, discarded }), s, 1000);
+  }
+
+  it('renders the correct action when one or both settings are on', () => {
+    expect(row(false, true)).toContain('约 10 秒后自动休眠');
+    expect(row(true, false)).toContain('秒后自动归档');
+    expect(row(true, true)).toContain('约 10 秒后自动休眠');
+    expect(row(true, true, 60, 300)).toContain('约 10 秒后自动归档');
+    expect(row(true, true, 60, 60)).toContain('约 10 秒后自动归档');
+    expect(row(false, false)).toContain('自动休眠与自动归档均已关闭');
+  });
+
+  it('renders archive and the existing sleep badge for a discarded tab', () => {
+    const html = row(true, true, 300, 60, true);
+    expect(html).toContain('已休眠');
+    expect(html).toContain('秒后自动归档');
+    expect(html).not.toContain('后自动休眠');
+  });
+
+  it('advances relative grace between received snapshots', () => {
+    const s = createInitialState(true);
+    s.ac = { ...s.ac, enabled: false, sleep_enabled: true, sleep_after_seconds: 60 };
+    const live = { ...conn, sleep_allowed: true, sleep_grace_remaining_secs: 15, graceSampleAtSec: 990 };
+    const tab = makeTab({ lastUseSec: 900 });
+    expect(renderLiveTabRow('s1', live, tab, s, 1000)).toContain('自动休眠连接保护期剩余 5 秒');
+    expect(renderLiveTabRow('s1', live, tab, s, 1005)).toContain('等待自动休眠');
+  });
+
+  it('disables whitelist save until settings are ready', () => {
+    const s = createInitialState(true);
+    s.acLoadState = 'loading';
+    expect(renderSettingsModal(s)).toMatch(/data-act="save-whitelist" disabled/);
+    s.acLoadState = 'ready';
+    expect(renderSettingsModal(s)).toMatch(/data-act="save-whitelist">/);
   });
 });

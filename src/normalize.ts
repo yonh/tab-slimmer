@@ -49,6 +49,8 @@ export function normalizeAllowedBrowsers(list: unknown): string[] {
 export const DEFAULT_AUTOCLOSE: AutocloseSettings = {
   enabled: false,
   after_seconds: 300,
+  sleep_enabled: false,
+  sleep_after_seconds: 60,
   paused_until: 0,
   whitelist: [],
   allowed_browsers: [],
@@ -58,15 +60,17 @@ export const AUTOCLOSE_PRESETS = [60, 300, 600];
 export const AFTER_SECONDS_MIN = 60;
 export const AFTER_SECONDS_MAX = 3600;
 
-export function clampAfterSeconds(value: unknown): number {
+export function clampAfterSeconds(value: unknown, fallback = DEFAULT_AUTOCLOSE.after_seconds): number {
   const n = Number(value);
-  const secs = Number.isFinite(n) ? Math.floor(n) : DEFAULT_AUTOCLOSE.after_seconds;
+  const secs = Number.isFinite(n) ? Math.floor(n) : fallback;
   return Math.min(AFTER_SECONDS_MAX, Math.max(AFTER_SECONDS_MIN, secs));
 }
 
 export function normalizeAutoclose(input: Partial<AutocloseSettings> & { allowed_browsers?: unknown }): AutocloseSettings {
   return {
     enabled: input.enabled === true,
+    sleep_enabled: input.sleep_enabled === true,
+    sleep_after_seconds: clampAfterSeconds(input.sleep_after_seconds, DEFAULT_AUTOCLOSE.sleep_after_seconds),
     after_seconds: clampAfterSeconds(input.after_seconds),
     paused_until: Number.isFinite(Number(input.paused_until)) ? Math.max(0, Math.floor(Number(input.paused_until))) : 0,
     whitelist: normalizeHosts(input.whitelist),
@@ -77,6 +81,8 @@ export function normalizeAutoclose(input: Partial<AutocloseSettings> & { allowed
 export function normalizeAutoclosePatch(patch: AutocloseSettingsPatch): AutocloseSettingsPatch {
   const out: AutocloseSettingsPatch = {};
   if (patch.enabled !== undefined) out.enabled = patch.enabled;
+  if (patch.sleep_enabled !== undefined) out.sleep_enabled = patch.sleep_enabled;
+  if (patch.sleep_after_seconds !== undefined) out.sleep_after_seconds = clampAfterSeconds(patch.sleep_after_seconds, DEFAULT_AUTOCLOSE.sleep_after_seconds);
   if (patch.after_seconds !== undefined) out.after_seconds = clampAfterSeconds(patch.after_seconds);
   if (patch.paused_until !== undefined) {
     out.paused_until = Number.isFinite(Number(patch.paused_until)) ? Math.max(0, Math.floor(Number(patch.paused_until))) : 0;
